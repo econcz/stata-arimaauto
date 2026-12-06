@@ -1,6 +1,6 @@
-* version 1.1.0  20nov2025
+* version 1.2.0  01dec2026
 
-version 15.1
+version 16.0
 clear all
 
 loc RS        real scalar
@@ -10,7 +10,7 @@ loc TM        transmorphic matrix
 loc CC        class
 loc VV        void
 
-loc version   "version 15.1:"
+loc version   "version 16.0:"
 
 mata:
 mata set matastrict on
@@ -21,9 +21,274 @@ mata set matastrict on
 		`VV' new(), put(), start()
 	protected:
 		`RS' f_s, f_i, f_sw, f_t, level
-		`RM' L, T, MS
+		`RM' L, T, MS, hcv
 		`SS' varlist, ifin, iw, o_hegy, o_dfgls, o_kpss, o_arima, mode, ic
 	virtual `RM' get_cv_seas()
+}
+
+/* a scalar returned by a test, missing if the test did not return it      */
+`RS' _aa_rscalar(`SS' name)
+{
+	`RM' v
+	v = st_numscalar(name)
+	return(rows(v) & cols(v) ? v[1,1] : .)
+}
+
+/* the column of T (unit root, lags, Stat, 1%, 5%, 10%) with the critical   */
+/* value at the level of the tests                                          */
+`RS' _aa_cvcol(`RS' level)
+{
+	return(level == 99 ? 4 : (level == 95 ? 5 : 6))
+}
+
+/* checked before a unit root test runs: the critical values exist only at  */
+/* the levels 90, 95 and 99, the tests are undefined for a constant series, */
+/* and hegy and kpss only print a message for a sample with gaps (dfgls    */
+/* exits with r(498))                                                       */
+`VV' _aa_testcheck(`SS' varlist, `SS' ifin, `RS' level)
+{
+	if (! anyof(level:==(90,95,99), 1)) {
+		errprintf("level(%g) cannot be used with the unit root tests, whose " +
+		          "critical values are at 90, 95 and 99\n", level)
+		errprintf("specify level(90), level(95) or level(99), arima() and " +
+		          "sarima(), or stationary\n")
+		exit(198)
+	}
+	if (! _stata("`version' tsreport " + ifin, 1)) {
+		if (_aa_rscalar("r(N_gaps)") > 0 & _aa_rscalar("r(N_gaps)") < .) {
+			errprintf("the sample of %s has gaps; the unit root tests need " +
+			          "a sample without gaps\n", varlist)
+			errprintf("use a sample without gaps, or specify arima() and "    +
+			          "sarima(), or stationary\n")
+			exit(498)
+		}
+	}
+	if (! _stata("`version' summarize " + varlist + " " + ifin, 1)) {
+		if (_aa_rscalar("r(N)") > 0 & _aa_rscalar("r(sd)") == 0) {
+			errprintf("%s is constant in the sample; the unit root tests are " +
+			          "undefined\n", varlist)
+			errprintf("specify arima() and sarima(), or stationary\n")
+			exit(2001)
+		}
+	}
+}
+
+/* a unit root test that returned no statistic (e.g. a short or constant    */
+/* series)                                                                  */
+`VV' _aa_nostat(`SS' test, `SS' remedy)
+{
+	errprintf("%s returned no test statistic; the series may be too short " +
+	          "or constant\n", test)
+	errprintf("specify %s, or use a longer series\n", remedy)
+	exit(2001)
+}
+
+/* noconstant among the options of arima: the option string is split into   */
+/* top-level tokens, so that the arguments of other options (in parentheses */
+/* or quotes, e.g. from(noc, skip) with a matrix noc) are kept whole        */
+string rowvector _aa_opttokens(`SS' o)
+{
+	`RM' sp
+	return(_aa_optscan(o, sp))
+}
+
+/* the tokens and their spans in o (first and last character), so that   */
+/* removed options can be cut out and the rest kept byte for byte         */
+string rowvector _aa_optscan(`SS' o, `RM' sp)
+{
+	/* Stata's compound quotes (char(96) char(34) ... char(34) char(39)) */
+	/* nest and may contain a lone double quote; simple quotes do not    */
+	`RS' i, j, n, d, q, cq, s0
+	`SS' c, c2, t
+	string rowvector r
+	r  = J(1, 0, "")
+	sp = J(0, 2, .)
+	t  = ""
+	d = q = cq = 0
+	s0 = .
+	n = ustrlen(o)
+	for (i = 1; i <= n; i++) {
+		c  = usubstr(o, i, 1)
+		c2 = i < n ? usubstr(o, i, 2) : c
+		if (! q & c2 == char(96) + char(34)) {
+			cq++
+			if (t == "") s0 = i
+			t = t + c2
+			i++
+			continue
+		}
+		if (cq & c2 == char(34) + char(39)) {
+			cq--
+			if (t == "") s0 = i
+			t = t + c2
+			i++
+			continue
+		}
+		if (! cq & c == char(34)) q = ! q
+		if (! q & ! cq & c == "(") d++
+		if (! q & ! cq & c == ")") d--
+		if (! q & ! cq & d <= 0 & (c == " " | c == char(9))) {
+			/* as in Stata's syntax, an option name is bound to its argument */
+			/* across blanks, e.g. maxlag (2) is the option maxlag(2)        */
+			j = i + 1
+			while (j <= n & anyof((" ", char(9)), usubstr(o, j, 1))) j++
+			if (j <= n & usubstr(o, j, 1) == "(" &
+			    regexm(t, "^[A-Za-z_][A-Za-z0-9_]*$")) {
+				i = j - 1
+				continue
+			}
+			if (t != "") {
+				r  = r, t
+				sp = sp \ (s0, i - 1)
+			}
+			t = ""
+		}
+		else {
+			if (t == "") s0 = i
+			t = t + c
+			/* as in Stata's syntax, an option also ends with its closing */
+			/* parenthesis, e.g. maxlag(2)generate(g) is two options      */
+			if (! q & ! cq & d == 0 & c == ")") {
+				r  = r, t
+				sp = sp \ (s0, i)
+				t  = ""
+			}
+		}
+	}
+	if (t != "") {
+		r  = r, t
+		sp = sp \ (s0, n)
+	}
+	return(r)
+}
+
+/* Keep a native diagnostic only if every attempted specification returned
+   r(198). An accepted option set can still fail the convergence/root tests. */
+struct _aa_errors
+{
+	`SS' cmd
+	`RS' other, rejected
+}
+
+`RS' _aa_note_rc(struct _aa_errors scalar errors, `SS' cmd, `RS' rc)
+{
+	if (rc == 1) exit(error(1))
+	if (rc != 198) errors.other = 1
+	else if (errors.cmd == "") errors.cmd = cmd
+	/* Invalid option/dimension, absent term, no equation for a constraint,
+	   or a nonconformable starting vector. Convergence is a separate test. */
+	if (anyof((198,111,303,503), rc)) {
+		errors.rejected = 1
+		return(1)
+	}
+	return(0)
+}
+
+/* every command with the user's options is run by _stata(cmd, ., 1),     */
+/* without a second macro expansion, so that the options reach arima,      */
+/* hegy, dfgls and kpss as they were typed                                 */
+void _aa_report_rc(struct _aa_errors scalar errors)
+{
+	if (errors.other != 1 & errors.cmd != "") {
+		(void) _stata(errors.cmd, 0, 1)
+		exit(198)
+	}
+}
+
+/* Next untried (p,q,P,Q,constant) when no starting model accepts the
+   options. Generate one at a time; stop as soon as there is a seed. */
+`RM' _aa_nextseed(`RM' cursor, `RM' limits, `RM' tried)
+{
+	`RS' j
+	while (1) {
+		for (j = 5; j >= 1; j--) {
+			cursor[j] = cursor[j] + 1
+			if (cursor[j] <= limits[j]) break
+			cursor[j] = 0
+		}
+		if (! j) return(J(0, 5, .))
+		if (! anyof(rowsum(tried :== cursor), 5)) return(cursor)
+	}
+}
+
+`RS' _aa_isnocons(`SS' t)
+{
+	return(ustrregexm(t, "^noc(o(n(s(t(a(n(t)?)?)?)?)?)?)?$"))
+}
+
+`RS' _aa_hasnocons(`SS' o)
+{
+	`RS' i
+	string rowvector t
+	t = _aa_opttokens(o)
+	for (i = 1; i <= cols(t); i++) if (_aa_isnocons(t[i])) return(1)
+	return(0)
+}
+
+/* top-level options of hegy(): only whole tokens count, so that an     */
+/* argument, e.g. residuals( nogls ), is never taken for an option        */
+`RS' _aa_hastok(`SS' o, `SS' re)
+{
+	`RS' i
+	string rowvector t
+	t = _aa_opttokens(o)
+	for (i = 1; i <= cols(t); i++) if (regexm(t[i], re)) return(1)
+	return(0)
+}
+
+/* the options matching re are cut out of o; everything else, blanks and */
+/* tabs included, is kept byte for byte                                   */
+`SS' _aa_droptok(`SS' o, `SS' re)
+{
+	`RS' i, pos
+	`SS' r
+	`RM' sp
+	string rowvector t
+	t   = _aa_optscan(o, sp)
+	r   = ""
+	pos = 1
+	for (i = 1; i <= cols(t); i++) {
+		if (! regexm(t[i], re)) continue
+		if (sp[i,1] > pos) r = r + usubstr(o, pos, sp[i,1] - pos)
+		pos = sp[i,2] + 1
+	}
+	if (pos == 1) return(o)
+	if (pos <= ustrlen(o)) r = r + usubstr(o, pos, .)
+	return(r)
+}
+
+/* arima(), sarima() and iterate() are options of arimaauto; if syntax   */
+/* left one among the options for arima (e.g. a tab from a macro before  */
+/* the parenthesis, or an invalid argument), it would be lost: stop      */
+`VV' _aa_ownopts(`SS' o)
+{
+	`RS' i
+	`RM' sp
+	string rowvector t
+	t = _aa_optscan(o, sp)
+	for (i = 1; i <= cols(t); i++) {
+		if (regexm(t[i], "^(s?arima|iter(a(te?)?)?)\(.*\)$")) {
+			errprintf("option %s could not be read: arima(), sarima() and " +
+			          "iterate() need valid\n", usubstr(o, sp[i,1],
+			          sp[i,2] - sp[i,1] + 1))
+			errprintf("arguments and no tab before the parenthesis\n")
+			exit(198)
+		}
+	}
+}
+
+/* the order and iteration options of arima are set by arimaauto in both    */
+/* modes: arima(), sarima(), ar(), ma(), mar#(), mma#() and iterate() of    */
+/* the user are removed as whole top-level options                          */
+`SS' _aa_droparma(`SS' o)
+{
+	return(_aa_droptok(o,
+	       "^(s?arima|ar|ma|mar[1-8]?|mma[1-8]?|iter(a(te?)?)?)\(.*\)$"))
+}
+
+`SS' _aa_dropnocons(`SS' o)
+{
+	return(_aa_droptok(o, "^noc(o(n(s(t(a(n(t)?)?)?)?)?)?)?$"))
 }
 
 `VV' ARIMAAuto::new()                                              /* public  */
@@ -35,12 +300,12 @@ mata set matastrict on
 		class constructor: default order and values of member variables         
 		L, T (optional) and MS should be declared last!                         
 	*/
-	`TM' tmp, rc
+	`SS' rc
 	rc = st_tempname()
 
 	// produce error 1 on any _rc caused by pressing the break key              
 	(void) _stata("`version' loc " + rc + " = _rc", 1)
-	if ((tmp=strtoreal(st_local(rc))) & tmp < 200)              exit(error(  1))
+	if (strtoreal(st_local(rc)) == 1)                           exit(error(  1))
 
 	// default values of member variables                                       
 	/* default IC, lag selection MODE  and confidence LEVEL                   */
@@ -70,7 +335,7 @@ mata set matastrict on
 	)
 	/* default statistics of the unit root TESTS (. x 6)                      */
 	this. T      =                                                    J(0,6,.)
-	/* default HK algorithm base (4 x 4) for the MODEL SPACE (. x 12)         */
+	/* default HK algorithm base (4 x 4) for the MODEL SPACE (. x 13)         */
 	this.MS      = (                                                            
 		/* ARIMA(2,d,2) and ARIMA(2,d,2)(1,D,1)                    */ 2,2,1,1\  
 		/* ARIMA(0,d,0) and ARIMA(0,d,0)(0,D,0)                    */ 0,0,0,0\  
@@ -86,11 +351,17 @@ mata set matastrict on
 		(void) start()                                                          
 		                                                                        
 		                                                                        
-		returns: N/A, updates: MS in the associative array              (. x 12)
+		returns: N/A, updates: MS in the associative array              (. x 13)
 	*/
 	`RM' ms, c, i, j, k
+	`RS' ic0, imp, nc, attempts, full
+	`RM' tried, seed, cursor, limits
+	`SS' cmd
+	struct _aa_errors scalar errors
 	`TM' tmp, rc
 	rc = st_tempname()
+	/* noconstant: the constant is not switched on in the search            */
+	nc = _aa_hasnocons(exists("o_arima") ? get("o_arima") : "")
 
 	// general configuration                                                    
 	if (exists("varlist")) varlist = get("varlist")                /* varlist */
@@ -98,32 +369,62 @@ mata set matastrict on
 		errprintf("Error: results of arima not found\n")
 		exit(301)
 	}
-	if (cols(MS) != 12) {                                          /* models  */
+	if (cols(MS) != 13) {                                          /* models  */
 		errprintf("Error: model space undefined\n")
 		exit(3001)
 	}
-	ifin    = exists("ifin") ? (regexm(get("ifin"), "if") ? regexr(get("ifin"), 
-	          "if", "if \`touse'") : "if \`touse' "+get("ifin")) : "if \`touse'"
+	/* if `touse' & (condition) [in range]: the sample of marksample, the    */
+	/* condition and the range of the user                                   */
+	tmp     = (exists("ifin") ? strtrim(get("ifin")) : "")
+	ifin    = "if \`touse'"
+	if (regexm(tmp, "^in +(.+)$"))               ifin = ifin + " in " + regexs(1)
+	else if (regexm(tmp, "^if +(.+) +in +(.+)$")) ifin = ifin + " & (" +
+	                                              regexs(1) + ") in " + regexs(2)
+	else if (regexm(tmp, "^if +(.+)$"))          ifin = ifin + " & (" +
+	                                              regexs(1) + ")"
 	iw      = exists("iw")   ? get("iw")   : ""
-	c       = (ic:==("llf", "aic","sic")) * (10::12)
+	c       = (ic:==("llf", "aic","sic","aicc")) * (10::13)
 
 	// recursive estimation                                                     
 	ms = MS                                          /* current model space   */
 	MS = J(0,cols(MS),.)                             /* final model space     */
 	k  = 0
+	ic0 = .                                          /* best IC so far        */
 	if ((tmp=_stata("`version' cap marksample touse", 1)))      exit(error(tmp))
+	/* the commands run without macro expansion: the name of touse is put */
+	/* in the condition here                                               */
+	ifin = subinstr(ifin, "\`touse'", st_local("touse"))
+	/* every specification tried, including failures: none is fitted     */
+	/* twice, and maxmodels() (L[7]) limits the attempts of the search    */
+	/* (the final estimation of the best model is not counted)            */
+	tried  = J(0, 8, .)
+	cursor = (0,0,0,0,-1)
+	limits = (L[1..2], (f_s ? L[3..4] : (0,0)), !nc)
+	attempts = full = 0
 	do {
 		/* ARIMA for all IC == . where inverse characteristic roots ≤ L[#]    */
 		for(j = 1; j <= rows(ms); j++) {
+			// skip models tried in an earlier step                             
+			if (rows(tried)) if (anyof(rowsum(tried:==ms[j,1..8]), 8))  continue
+			// stop at the model limit                                          
+			if (attempts >= L[7]) {
+				full = 1
+				break
+			}
 			// // produce error 1 on any _rc caused by pressing the break key   
 			(void) _stata("`version' loc " + rc + " = _rc", 1)
-			if ((tmp=strtoreal(st_local(rc))) & tmp < 200)      exit(error(  1))
+			if ((tmp=strtoreal(st_local(rc))) == 1)             exit(error(  1))
 			// estimate a [S]ARIMA[X] model                                     
-			if (_stata("`version' arima " + varlist + " " + ifin + " " + iw    +
+			cmd = "`version' arima " + varlist + " " + ifin + " " + iw +
 			       ", arima("+invtokens(strofreal(ms[j,1..3]))+") "            +
 			(f_s ? " sarima("+invtokens(strofreal(ms[j,4..7]))+") "             
 			     : "") + (! ms[j,8] ? "noconst " : "")                         +
-			       "iter("+strofreal(L[8])+") " + o_arima, 1-(f_t>1))) continue
+			       "iter("+strofreal(L[8])+") " + o_arima
+			attempts++
+			tried = tried \ ms[j,1..8]
+			tmp = _stata(cmd, 1-(f_t>1), 1)
+			(void) _aa_note_rc(errors, cmd, tmp)
+			if (tmp) continue
 			if (! st_numscalar("e(converged)"))                        continue
 			// store its inverse characteristic roots                           
 			if (_stata("`version' cap estat aroots, nogra", 1))        continue
@@ -135,6 +436,9 @@ mata set matastrict on
 			if (_stata("`version' cap estat ic", 1))                   continue
 			if (anyof(st_matrix("r(S)")[(3,5,6)]:==., 1))              continue
 			ms[j,10..12] = st_matrix("r(S)")[(3,5,6)]
+			ms[j,13]     = ms[j,11] + 2 * st_matrix("r(S)")[4]                    *
+			               (st_matrix("r(S)")[4] + 1)                             /
+			               (st_matrix("r(S)")[1] - st_matrix("r(S)")[4] - 1)
 			// store the model itself                                           
 			MS = MS\ms[j,]
 			// print message                                                    
@@ -144,20 +448,35 @@ mata set matastrict on
 			(ms[j,8] ? " with constant" : " without constant") + "\n")
 		}
 		if (! rows(MS)) {                            /* if all models failed  */
+			if (f_sw & o_arima != "" & errors.rejected == 1 & attempts < L[7]) {
+				seed = _aa_nextseed(cursor, limits, tried[,(1,3,4,6,8)])
+				if (rows(seed)) {
+					ms = ms[1,]
+					ms[1,(1,3,4,6,8)] = seed
+					imp = 1
+					continue
+				}
+			}
+			if (f_sw & attempts >= L[7])
+				printf("{txt}note: no model could be fitted within the " +
+				       "model limit of %g\n", L[7])
+			if (o_arima != "") _aa_report_rc(errors)
 			errprintf("Error: convergence failure or at least one eigenvalue " +
 			          "is at least " + strofreal(L[5]) + "\n")
 			exit(430)
 		}
 		/* stepwise traversing of the MS                                      */
 		i = sort(MS, c)[1,]                          /* min IC: MS[1,.]       */
+		imp = i[,c] < ic0 & ! full                   /* IC improved?          */
+		ic0 = i[,c]
 		if (f_sw) {
-			ms = abs((J(1,7,0),-1,J(1,cols(i)-8,.)) + i)\(                      
+			ms = abs((J(1,7,0),(nc ? 0 : -1),J(1,cols(i)-8,.)) + i)\(                      
 				(((1,0,0,0,0,0\-1,0,0,0,0,0\0,0,1,0,0,0\0,0,-1,0,0,0)\          
 				  (1,0,1,0,0,0\-1,0,-1,0,0,0)\                                  
 				  (f_s ? (0,0,0,1,0,0\0,0,0,-1,0,0\0,0,0,0,0,1\0,0,0,0,0,-1)\   
 				         (0,0,0,1,0,1\0,0,0,-1,0,-1) : J(0,6,.))                
-				 ),J(f_s?12:6,6,0)):+(J(f_s?12:6,1,1)#(i[1..8],J(1,4,.))))
-			for(j = 3; j <= rows(ms); j++) {         /* limit #p-#Q: <0,L[#]> */
+				 ),J(f_s?12:6,7,0)):+(J(f_s?12:6,1,1)#(i[1..8],J(1,5,.))))
+			for(j = 2; j <= rows(ms); j++) {         /* limit #p-#Q: <0,L[#]> */
 				ms[j,1] = (tmp=ms[j,1]) < 0 ? 0 : (tmp > L[1] ? L[1] : tmp)
 				ms[j,3] = (tmp=ms[j,3]) < 0 ? 0 : (tmp > L[2] ? L[2] : tmp)
 				ms[j,4] = (tmp=ms[j,4]) < 0 ? 0 : (tmp > L[3] ? L[3] : tmp)
@@ -165,14 +484,16 @@ mata set matastrict on
 			}
 			ms = uniqrows(ms)                        /* drop duplicate models */
 		}
-	} while(f_sw & i[,c] < min(select(MS, MS[,c]:!=i[,c])))
+	} while(f_sw & imp)
+	if (full & f_sw) printf("{txt}note: the stepwise search was stopped at " +
+	                        "the model limit of %g\n", L[7])
 	// final estimation                                                         
 	ms = sort(MS, c)[1,]                             /* min IC: MS[1,.]       */
 	if ((tmp=_stata("`version' arima " + varlist + " " + ifin + " " + iw       +
 	                ", arima("+invtokens(strofreal(ms[1..3]))+") "             +
 	         (f_s ? " sarima("+invtokens(strofreal(ms[4..7]))+") " : "")       +
 	     (! ms[8] ? " noconst "                                    : "")       +
-	                "iter(" + strofreal(L[8]) + ") " + o_arima, 1)))         ///
+	                "iter(" + strofreal(L[8]) + ") " + o_arima, 1, 1)))      ///
 	                                                            exit(error(tmp))
 
 	// update MS in the associative array                                       
@@ -194,25 +515,35 @@ mata set matastrict on
 		                                                                        
 		returns: N/A, updates: * in the associative array                (. x .)
 	*/
-	`RS' s, D, d, c
+	`RS' s, D, d, c, i, lag, k, r0
+	`RM' stat, cv, hc
+	`SS' cmd, lagname, oh, sd, cvn
+	`RS' g
 	`TM' tmp
+	string rowvector uv
 
-	// general configuration                                                    
+	// general configuration: the value being put is checked, the stored    
+	// values otherwise                                                     
 	level = exists("level") & (tmp=get("level")) != . ? tmp : this.level
-	if (! anyof(level:==(90,95,99), 1)) {
-		errprintf("Error: level must be set to 90, 95 or 99\n")
+	if (key == "level") level = val < . ? val : this.level
+	/* 90, 95 or 99 is required only when a unit root test runs, see      */
+	/* _aa_testcheck()                                                    */
+	if (level >= . | level < 10 | level > 99.99) {
+		errprintf("Error: level must be between 10 and 99.99\n")
 		exit(198)
 	}
 	super.put("level", level)
 	mode  = exists("mode") & (tmp=get("mode"))   != "" ? tmp : this.mode
+	if (key == "mode") mode = val != "" ? val : this.mode
 	if (! anyof(mode:==("maic","bic","seq"), 1)) {
 		errprintf("Error: mode must be maic, bic or seq\n")
 		exit(198)
 	}
 	super.put("mode", mode)
 	ic    = exists("ic") & (tmp=get("ic"))       != "" ? tmp : this.ic
-	if (! anyof(ic:==("llf","aic","sic"), 1)) {
-		errprintf("Error: ic must be llf, aic or sic\n")
+	if (key == "ic") ic = val != "" ? val : this.ic
+	if (! anyof(ic:==("llf","aic","sic","aicc"), 1)) {
+		errprintf("Error: ic must be llf, aic, sic or aicc\n")
 		exit(198)
 	}
 	super.put("ic", ic)
@@ -254,52 +585,94 @@ mata set matastrict on
 		}
 		ifin    = exists("ifin")    ? get("ifin")               : ""
 		/* AssociativeArray -> member variables                               */
-		o_hegy  = exists("o_hegy")  ? regexr(regexr(regexr(get("o_hegy"),       
-		                              "maxl[ag]*\([^(]+\)", ""),                
-		                              "^[no]*g[ls]*| [no]*g[ls]*", ""),         
-		                              "m[deo]*\([^(]+\)", "")   : this.o_hegy
-		                              /* ignored: Gls, Mode(), MAXLag()       */
-		o_dfgls = exists("o_dfgls") ? regexr(get("o_dfgls"),                    
-		                              "maxl[ag]*\([^(]+\)", "") : this.o_dfgls
-		                              /* ignored: MAXLag()                    */
-		o_kpss  = exists("o_kpss")  ? regexr(get("o_kpss"),                     
-		                              "maxl[ag]*\([^(]+\)", "") : this.o_kpss
-		                              /* ignored: MAXLag()                    */
-		o_arima = exists("o_arima") ? regexr(regexr(regexr(regexr(regexr(regexr(
-		                              regexr(get("o_arima"), "arima\([^(]+\)",  
-		                              ""), "sarima\([^(]+\)", ""),              
-		                              "ar\([^(]+\)", ""), "ma\([^(]+\)", ""),   
-		                              "mar\([^(]+\)", ""), "mma\([^(]+\)", ""), 
-		                              "iterate\([^(]+\)", "") : this.o_arima
-		                              /* ignored: [MMA]R[IMA](), ITERate()    */
-		f_s     = exists("f_s")     ? get("f_s")                : this.f_s
+		o_hegy  = exists("o_hegy")  ? _aa_droptok(get("o_hegy"),                
+		                              "^(g(ls?)?|maxl(ag?)?\(.*\)|"             +
+		                              "m(o(de?)?)?\(.*\))$") : this.o_hegy
+		                              /* ignored: Gls, Mode(), MAXLag();      */
+		                              /* noGls is kept and read below         */
+		/* the options set by arimaauto are removed as whole top-level      */
+		/* options, so that e.g. a label "ar(1) noise" in mlopts() is kept   */
+		if (exists("o_dfgls")) o_dfgls = _aa_droptok(get("o_dfgls"), 
+		                              "^m(a(x(l(ag?)?)?)?)?\(.*\)$")
+		                              /* ignored: Maxlag() (m() to maxlag())  */
+		if (exists("o_kpss"))  o_kpss  = _aa_droptok(get("o_kpss"),  
+		                              "^m(a(x(l(ag?)?)?)?)?\(.*\)$")
+		                              /* ignored: Maxlag() (m() to maxlag())  */
+		if (exists("o_arima")) o_arima = _aa_droparma(get("o_arima"))
+		                              /* ignored: [S]ARIMA(), AR(), MA(),     */
+		                              /* MAR#(), MMA#(), ITERate()            */
+		o_arima = _aa_dropnocons(o_arima)
+		                              /* noconstant: set by c below           */
+		/* the member f_s holds the effective flag of the last search: the   */
+		/* default (1) is used again unless the key f_s is put               */
+		f_s     = exists("f_s")     ? get("f_s")                : 1
 		f_i     = exists("f_i")     ? get("f_i")                : this.f_i
 		f_sw    = exists("f_sw")    ? get("f_sw")               : this.f_sw
 		f_t     = exists("f_t")     ? get("f_t")                : this.f_t
 		L       = exists("L" )      ? get("L" )                 : this.L
 		T       = exists("T" )      ? get("T" )                 : this.T
-		MS      = exists("MS")      ? get("MS")                 : this.MS
+		r0      = rows(T)             /* rows of T put before are kept     */
+		/* the default starting models (MS also holds the model space of  */
+		/* an earlier search when the object is used again)                */
+		MS      = (2, 2, 1, 1 \ 0, 0, 0, 0 \ 1, 0, 1, 0 \ 0, 1, 0, 1)
 		/* seasonal period and difference, #s and #D in sarima(#P,#D,#Q,#s)   */
 		s = D = 0
 		if (f_s & ! length(tokens(val[2]))) {
 			// estimate #s, disable seasonal models for yearly data             
-			if ((tmp=_stata("`version' cap tsset, noq", 1)))    exit(error(tmp))
+			if ((tmp=_stata("`version' cap tsset", 1)))    exit(error(tmp))
+			/* the key f_s keeps the user's setting; the effective one is */
+			/* f_se, so that an object used again tests seasonality again */
 			f_s = s = (st_global("r(unit1)"):==("q","m")) * (4\12)
-			super.put("f_s", f_s != 0)
 			// estimate #D if #s > 0                                            
 			if (f_i & s) {
-				if ((tmp=_stata("`version' hegy " + varlist + " " + ifin       +
-				    ", " + (! regexm(o_hegy, "^nog| nog") ? "g " : " ")        +
+				_aa_testcheck(varlist, ifin, level)
+				/* hegy needs at least one lag                                */
+				if (L[6] == 0) {
+					errprintf("maxlag(0) cannot be used with hegy, which needs " +
+					          "at least one lag\n")
+					errprintf("specify maxlag(1) or more, or sarima(), "        +
+					          "noseasonal or stationary\n")
+					exit(198)
+				}
+				/* GLS detrending unless nogls, which is arimaauto's option  */
+				/* (hegy has only gls)                                        */
+				g  = ! _aa_hastok(o_hegy, "^nog(ls?)?$")
+				oh = _aa_droptok(o_hegy, "^nog(ls?)?$")
+				/* hegy leaves its critical values in the matrix cv: they are */
+				/* copied to hcv, and a matrix cv of the user is restored     */
+				/* before get_cv_seas() is called, so that a child class that */
+				/* stops with an error cannot leave the user's cv replaced    */
+				cvn = st_tempname()
+				(void) _stata("capture matrix rename cv " + cvn, 1)
+				(void) _stata("capture matrix drop cv", 1)
+				tmp = _stata("`version' hegy " + varlist + " " + ifin          +
+				    ", " + (g ? "g " : " ")                                    +
 				    "m("+mode+") "                                             +
 				    (L[6] < . ? "maxl("+strofreal(L[6])+") " : "")             +
-				    o_hegy, 1-(f_t>0))))                        exit(error(tmp))
+				    oh, 1-(f_t>0), 1)
+				k   = _aa_rscalar("r(t2)")
+				hcv = ! tmp & k < . ? st_matrix("cv") : J(0, 0, .)
+				(void) _stata("capture matrix drop cv", 1)
+				(void) _stata("capture matrix rename " + cvn + " cv", 1)
+				if (tmp)                                        exit(error(tmp))
+				if (k >= .)                                                     
+					_aa_nostat("hegy", "sarima(), noseasonal or stationary")
+				hc = get_cv_seas(s, (g ? "g " : "") + oh)
+				if (rows(hc) < 2 | cols(hc) != 3) {
+					errprintf("hegy returned no critical values\n")
+					exit(2001)
+				}
+				if (missing(hc[2,])) {
+					errprintf("hegy returned no critical values\n")
+					exit(2001)
+				}
 				T = T\((                                                        
 					.,                               /* seasonal unit root    */
 					.,                               /* number of lags        */
-					st_numscalar("r(t2)")),                                     
-					get_cv_seas(s, (! regexm(o_hegy, "^nog| nog") ? "g " : "") +
-					            o_hegy)[2,])
-				if (T[1,3] > T[1,cols(T)+trunc((100-level)/5-2)]) D = 1
+					k),                                                         
+					hc[2,])
+				/* the row just added (a T put before is kept above it)      */
+				if (T[rows(T),3] > T[rows(T),_aa_cvcol(level)]) D = 1
 				/* H0: seasonal unit root, t_S/2 > t_cv                       */
 			} else if (f_i & st_global("r(unit1)") != ".") {
 				errprintf(                                                      
@@ -308,55 +681,95 @@ mata set matastrict on
 				)
 				exit(198)
 			}
-		} else if (f_s) D = strtoreal(tokens(val[2]))[2]
+		} else if (f_s & f_i) {
+			D = strtoreal(tokens(val[2]))[2]
+			s = strtoreal(tokens(val[2]))[4]
+		}
+		/* with stationary, d = D = 0 for every model, as in R: the d of   */
+		/* arima() and the D of sarima() are ignored                       */
 		/* trend difference, #d in arima(#p,#d,#q)                            */
 		d = 0
 		if (f_i & ! length(tokens(val[1]))) {
-			mode = (tmp=invtokens((mode:==("bic","seq")):*("sic","opt"))=="")  ?
-				   tmp : mode
+			_aa_testcheck(varlist, ifin, level)
+			/* the lag selected by dfgls: maic -> r(maiclag), bic -> r(siclag) */
+			/* and seq (Ng-Perron's sequential t) -> r(optlag)                 */
+			lagname = "r(" + ("maiclag", "siclag", "optlag")[                  
+			          selectindex(mode :== ("maic", "bic", "seq"))] + ")"
+			/* the regular tests use the seasonally differenced series,  */
+			/* S_s applied D times (none if D = 0), as R's ndiffs()      */
+			sd = D & s ? (D * ("S" + strofreal(s) + ".")) : ""
 			d--
 			do {
 				// estimate #d recursively                                      
 				d++
-				if ((tmp=_stata("`version' dfgls "                             +
-				    "D" + strofreal(d) + ".S" + strofreal(s) + "." + varlist   +
-				    " " + ifin + ", "                                          +
-				    (L[6] < . ? "maxl("+strofreal(L[6])+") " : "")             +
-				    o_dfgls, 1-(f_t>0))))                       exit(error(tmp))
+				cmd = "`version' dfgls D" + strofreal(d) + "." + sd + varlist  +
+				      " " + ifin + ", "
+				if ((tmp=_stata(cmd + (L[6] < . ? "maxl(" + strofreal(L[6])   +
+				    ") " : "") + o_dfgls, 1-(f_t>0), 1)))       exit(error(tmp))
+				/* lag 0: maxlag(0), or no significant lag in the sequential  */
+				/* test, for which dfgls returns -1 and suggests maxlag(0);   */
+				/* with maxlag(1), dfgls selects nothing and the lag is 1     */
+				lag = L[6] <= 1 ? L[6] : _aa_rscalar(lagname)
+				if (lag == -1 & mode == "seq") {
+					lag = 0
+					if ((tmp=_stata(cmd + "maxl(0) " + o_dfgls, 1-(f_t>0), 1)))
+						                                        exit(error(tmp))
+				}
+				/* tau and its critical values at 1%, 5% and 10%              */
+				stat = J(1, 4, .)
+				if (lag == 0) stat = (_aa_rscalar("r(dft0)"),                   
+				                      _aa_rscalar("r(cv_1)"),                   
+				                      _aa_rscalar("r(cv_5)"),                   
+				                      _aa_rscalar("r(cv_10)"))
+				else if (lag >= 1 & lag < .) {
+					cv = st_matrix("r(cvalues)")
+					if (cols(cv) == 5) {
+						if (length(tmp=selectindex(cv[,1] :== lag)))            
+							stat = cv[tmp[1],2..5]
+					}
+				}
+				if (lag >= . | missing(stat)) _aa_nostat("dfgls",              
+				                                    "arima() or stationary")
 				T = T\((                                                        
 					.,                               /* unit root             */
-					st_numscalar("r("+mode+"lag)")   /* number of lags        */
-				),(tmp=(st_matrix("r(cvalues)") == J(0,0,.)                     
-					? J(st_numscalar("r("+mode+"lag)")+1,5,.)                   
-					: st_matrix("r(cvalues)")                                   
-				))[                                                             
-					rows(tmp)-st_numscalar("r("+mode+"lag)")+1,                 
-					2..5                                                        
-				])
+					lag                              /* number of lags        */
+				), stat)
 				if ((tmp=_stata("`version' kpss "                              +
-				    "D" + strofreal(d) + ".S" + strofreal(s) + "." + varlist   +
+				    "D" + strofreal(d) + "." + sd + varlist                    +
 				    " " + ifin + ", "                                          +
-				    "maxl("+strofreal(st_numscalar("r("+mode+"lag)"))+") "     +
-				    o_kpss, 1-(f_t>0))))                        exit(error(tmp))
+				    "maxl("+strofreal(lag)+") "                                +
+				    o_kpss, 1-(f_t>0), 1)))                     exit(error(tmp))
+				if ((k=_aa_rscalar("r(kpss" + strofreal(lag) + ")")) >= .)     
+					_aa_nostat("kpss", "arima() or stationary")
 				T = T\((                                                        
 					.,                               /* unit root             */
-					T[rows(T),2],                    /* number of lags        */
-					st_numscalar("r(kpss" + strofreal(T[rows(T),2]) + ")")      
+					lag,                             /* number of lags        */
+					k                                                           
 				),(! regexm(o_kpss, "^not| not") ? (0.216,0.146,0.119) :        
 					                               (0.739,0.463,0.347)))
-			} while(T[rows(T)-1,3]>T[rows(T)-1,cols(T)+trunc((100-level)/5-2)] &
+			} while(T[rows(T)-1,3]>T[rows(T)-1,_aa_cvcol(level)] &
 			        /* H0: unit root,    tau > t_cv                          */ 
-			        T[rows(T),  3]>T[rows(T),  cols(T)+trunc((100-level)/5-2)]  
-			        /* H0: stationarity, LM  < LM_cv                         */)
+			        T[rows(T),  3]>T[rows(T),  _aa_cvcol(level)]  &
+			        /* H0: stationarity, LM  < LM_cv                         */
+			        d < 2
+			        /* at most d = 2, as R's ndiffs(max.d = 2)               */)
 		} else if (f_i) d = strtoreal(tokens(val[1]))[2]
 		/* lags, statistics and critical values of unit root tests, T         */
-		T[,1] = T[,3] :> T[,cols(T)+trunc((100-level)/5-2)]
-		// update T in the associative array                                    
+		/* (the flags of the rows of T put before are kept)                  */
+		for (i = r0 + 1; i <= rows(T); i++)                                     
+			T[i,1] = T[i,3] > T[i,_aa_cvcol(level)]
+		// update T and the effective seasonal flag in the associative array    
 		super.put("T", T)
+		super.put("f_se", f_s != 0)
+		/* the user's starting orders; with noseasonal, sarima() is ignored */
+		/* everywhere below (the constant, the start and the bulk grid)     */
+		uv  = (val[1], (f_s ? val[2] : ""))
 		/* initial model space with|without constant, MS                      */
-		c   = (length((tokens(val[1]),tokens(val[2]))) == 7                     
-				? (! regexm(o_arima, "^noc| noc") ? 1 : 0)                      
-				: (d + D < 2 ? 1 : 0)                                           
+		/* (noconstant: no constant; else with arima() and sarima(): a     */
+		/* constant; otherwise d + D < 2)                                  */
+		c   = (_aa_hasnocons(exists("o_arima") ? get("o_arima") : "") ? 0
+				: (length((tokens(uv[1]), tokens(uv[2]))) == 7 ? 1          
+				: (d + D < 2 ? 1 : 0))                                      
 		)
 		// stepwise traversing of the MS                                        
 		tmp = (f_s ? (MS,J(rows(MS),1,d),J(rows(MS),1,D),J(rows(MS),1,s)        
@@ -364,20 +777,38 @@ mata set matastrict on
 			       : (MS[,1..2],J(rows(MS),1,d))[,(1,3,2)],                     
 			         J(rows(MS),4,0)                                            
 		)
-		MS  = (! length(tokens(invtokens(val)))      /* default model space   */
+		MS  = (! length(tokens(invtokens(uv)))       /* default model space   */
 			? tmp                                                               
-			: (length(tokens(invtokens(val))) <= 4   /* user-defined model(s) */
-				? (! length(tokens(val[1]))                                     
-					? tmp[,1..3], (J(rows(tmp),1,1)#strtoreal(tokens(val[2])))  
-					: (J(rows(tmp),1,1)#strtoreal(tokens(val[1]))),tmp[,4..7]   
+			: (length(tokens(invtokens(uv))) <= 4    /* user-defined model(s) */
+				? (! length(tokens(uv[1]))                                      
+					? tmp[,1..3], (J(rows(tmp),1,1)#strtoreal(tokens(uv[2])))   
+					: (J(rows(tmp),1,1)#strtoreal(tokens(uv[1]))),tmp[,4..7]    
 				  )                                                             
-				: strtoreal((tokens(val[1]),tokens(val[2])))                    
+				: strtoreal((tokens(uv[1]),tokens(uv[2])))                      
 			  )                                                                 
 		)
+		/* with noseasonal, the seasonal orders of sarima() are ignored, so  */
+		/* that the start cannot differ from the same nonseasonal model     */
+		if (! f_s) MS[,4..7] = J(rows(MS), 4, 0)
+		/* with stationary, the start is not differenced either (as in R)  */
+		if (! f_i) MS[,(2,5)] = J(rows(MS), 2, 0)
+		/* the starting orders are limited by max() and mmax(), as in R      */
+		MS[,1] = rowmin((MS[,1], J(rows(MS), 1, L[1])))
+		MS[,3] = rowmin((MS[,3], J(rows(MS), 1, L[2])))
+		MS[,4] = rowmin((MS[,4], J(rows(MS), 1, L[3])))
+		MS[,6] = rowmin((MS[,6], J(rows(MS), 1, L[4])))
+		tmp = J(0, 7, .)
+		for (i = 1; i <= rows(MS); i++) {
+			if (! rows(tmp)) tmp = MS[i,]
+			else if (! anyof(rowsum(tmp :== MS[i,]), 7)) tmp = tmp \ MS[i,]
+		}
+		MS = tmp
 		// bulk estimation of the MS                                            
 		if (! f_sw) {
+			/* The period may have come from sarima() rather than tsset. */
+			s = MS[1,7]
 			MS  = (                                                             
-				(! length(tokens(invtokens(val)))                               
+				(! length(tokens(invtokens(uv)))                                
 					? J(0,7,.)                                                  
 					: MS                                                        
 				)\                                   /* user-defined model(s) */
@@ -390,9 +821,17 @@ mata set matastrict on
 					 : ((tmp=(0::L[1])#J(L[2]+1,1,1),J(L[1]+1,1,1)#(0::L[2])),  
 					    J(rows(tmp),1,d))[,(1,3,2)],J(rows(tmp),4,0)            
 				)                                                               
-			)[|1,.\L[7],.|]                          /* limit MS if specified */
+			)
+			/* distinct models in order (the explicit start may repeat a model  */
+			/* of the grid), then at most maxmodels() of them                  */
+			tmp = J(0, 7, .)
+			for (i = 1; i <= rows(MS); i++) {
+				if (! rows(tmp)) tmp = MS[i,]
+				else if (! anyof(rowsum(tmp :== MS[i,]), 7)) tmp = tmp \ MS[i,]
+			}
+			MS = tmp[|1,.\min((L[7], rows(tmp))),.|]
 		}
-		MS  = MS,J(rows(MS),1,c),J(rows(MS),4,.)
+		MS  = MS,J(rows(MS),1,c),J(rows(MS),5,.)
 		// update MS in the associative array                                   
 		super.put("MS", MS)
 	}
@@ -404,401 +843,1951 @@ mata set matastrict on
 		--                                                                      
 		cv = `RM' get_cv_seas(s, o)                                             
 		                      -  -                                              
-		HEGY critical values at 1%, 5% and 10% significance levels, calculated  
-		from the response surface equation:                                     
-		q^p(T) = θ_∞^p + θ_1^p * T^−1 + θ_2^p * T^−2 + θ_3^p * T^−3 + ε         
-		with coefficients provided by Barrio Castro, Bodnar and Sansó (2015)    
+		HEGY critical values at 1%, 5% and 10% significance levels, as hegy     
+		computed them for the test just run, from the response surface of      
+		del Barrio Castro, Bodnar and Sansó (2015): hegy leaves them in the     
+		matrix cv (1 x 15), whose copy hcv is read here (the user's matrix cv   
+		is already restored); s and o (the period and the options of hegy) are  
+		not needed, but a child class may use them                              
 		                                                                        
 		returns: (t_0\t_S/2\F_K\F_SEAS\F_ALL x 0.01,0.05,0.10)           (5 x 3)
+		         or J(0, 3, .) if hegy left no critical values                  
 	*/
-	`RM' N, theta
-	`TM' tmp
-	N   = st_numscalar("e(N)")                                        /* _N   */
-	tmp = (! regexm(o, "^g| g") ? "ols" : "gls") + strofreal(s) + " "          +
-	      (regexm(o, "det\([^(]+\)") ? regexs(0) : "det(seas)")       /* CASE */
-
-	// response surface equation coefficients                                   
-	/*                   θ_∞^p        θ_1^p        θ_2^p        θ_3^p         */
-	/* None   */ if (tmp == "ols4 det(none)") theta = (
-		/* t_0    0.01 */  -2.5676678,  0.47516783,  -2.0866101,   11.057007\   
-		/*        0.05 */  -1.9411654,  0.65898524,  -1.3763645,   11.727207\   
-		/*        0.10 */  -1.6168177,  0.65676244, -0.67963198,   6.1568001\   
-		/* t_S/2  0.01 */  -2.5677929,  0.39461038, -0.57613774,   3.9353396\   
-		/*        0.05 */  -1.9410209,  0.56672883,   1.1513010,  -5.4928701\   
-		/*        0.10 */  -1.6167719,  0.59752691,  0.68462318,  -1.8546284\   
-		/* F_K    0.01 */   4.7298820,   1.2719035,  -1.2462890,   15.707069\   
-		/*        0.05 */   3.1105441, -0.47461635, -0.58267156,   7.0978537\   
-		/*        0.10 */   2.4094103, -0.88414709,   1.7175107,  -9.3520629\   
-		/* F_SEAS 0.01 */   3.9360076,   2.1138295,   1.5101301,   2.2413873\   
-		/*        0.05 */   2.7444305,  0.30960883, -0.99512150,   7.6669009\   
-		/*        0.10 */   2.2154677, -0.26964074,  0.67703277,  -2.6692922\   
-		/* F_ALL  0.01 */   3.4810704,   2.8444620, -0.73302974,   23.059449\   
-		/*        0.05 */   2.5212908,  0.78682142, -0.17383853,   3.6302940\   
-		/*        0.10 */   2.0866174,  0.14362515,  0.66683400,  -3.1813570    
-	)
-	/* CASE 1 */ if (tmp == "ols4 det(const)") theta = (
-		/* t_0    0.01 */  -3.4279930, -0.58122008,   2.5521031,  -28.067062\   
-		/*        0.05 */  -2.8602236,  0.23170727,   1.0513884,  -9.7978441\   
-		/*        0.10 */  -2.5660487,  0.49846225,  0.50061794,  -4.2384347\   
-		/* t_S/2  0.01 */  -2.5654843,  0.33278964,   2.0609683,  -11.813474\   
-		/*        0.05 */  -1.9409957,  0.64407136,  0.19919366,   1.7642012\   
-		/*        0.10 */  -1.6169878,  0.66476432,-0.058310126,   3.1426989\   
-		/* F_K    0.01 */   4.7324106, -0.10668131,   1.2958689,   28.570727\   
-		/*        0.05 */   3.1101654,  -1.3008103,-0.078482600,   18.377518\   
-		/*        0.10 */   2.4091106,  -1.4663395,  0.21079267,   13.804404\   
-		/* F_SEAS 0.01 */   3.9340198,   1.3414927,  -1.2242778,   37.889254\   
-		/*        0.05 */   2.7441775, -0.31384041, -0.85485001,   16.809288\   
-		/*        0.10 */   2.2145428, -0.68409937, -0.85121981,   13.143561\   
-		/* F_ALL  0.01 */   4.3786638,   4.8517259,  -6.4152528,   81.284739\   
-		/*        0.05 */   3.3069139,   1.6576716,  -3.9239019,   37.871160\   
-		/*        0.10 */   2.8079755,  0.60790886,  -1.7231322,   15.977384    
-	)
-	/* CASE 2 */ if (tmp == "ols4 det(trend)") theta = (
-		/* t_0    0.01 */  -3.9578302, -0.95063027, 0.045280054,  -18.612543\   
-		/*        0.05 */  -3.4096333, 0.057242292,  0.62360541,  -9.3269809\   
-		/*        0.10 */  -3.1271451,  0.48224946, -0.52447487,  0.79311180\   
-		/* t_S/2  0.01 */  -2.5667639,  0.17693653,  0.69950518,  -5.3095400\   
-		/*        0.05 */  -1.9411076,  0.44326384,  0.85436876,  -3.2174850\   
-		/*        0.10 */  -1.6167623,  0.46959333,  0.64073955,  -1.1257551\   
-		/* F_K    0.01 */   4.7315810,  -1.5950089,   6.5630488,   32.858942\   
-		/*        0.05 */   3.1104266,  -2.4251299,   6.5757176,  -2.6263650\   
-		/*        0.10 */   2.4090477,  -2.3224461,   5.2016427,  -3.3865231\   
-		/* F_SEAS 0.01 */   3.9358326,  0.47449633,  0.54970285,   59.866301\   
-		/*        0.05 */   2.7450620,  -1.0033942,   3.0899005,   9.5584463\   
-		/*        0.10 */   2.2156122,  -1.2923094,   3.4962851,  -1.1475224\   
-		/* F_ALL  0.01 */   5.2504668,   6.3605264,  0.54897335,   83.532860\   
-		/*        0.05 */   4.0936030,   2.4357024,  -1.1958470,   36.041727\   
-		/*        0.10 */   3.5482854,   1.0664806, -0.60926013,   17.885635    
-	)
-	/* CASE 3 */ if (tmp == "ols4 det(seas)") theta = (
-		/* t_0    0.01 */  -3.4297763,  0.36001376, 0.048111637,  -26.143721\   
-		/*        0.05 */  -2.8606730,  0.97223479,  0.26045241,  -9.2990100\   
-		/*        0.10 */  -2.5665713,   1.1718978, -0.17083371,  -1.9030244\   
-		/* t_S/2  0.01 */  -3.4286971,  0.39772945,  -1.8735404,  -12.559216\   
-		/*        0.05 */  -2.8616439,   1.0286748, -0.81450059,  -3.3678362\   
-		/*        0.10 */  -2.5669902,   1.1774820, -0.18065850,  -2.3249076\   
-		/* F_K    0.01 */   8.8019274,   3.3538848,   14.277935,   70.724390\   
-		/*        0.05 */   6.6424614, -0.92667897,   2.4713914,   34.417913\   
-		/*        0.10 */   5.6266552,  -2.1387320,-0.065003639,   22.338578\   
-		/* F_SEAS 0.01 */   7.5396048,   7.5991821,   8.7130426,   104.98413\   
-		/*        0.05 */   5.9104902,   1.9392848,   5.3296319,   18.793816\   
-		/*        0.10 */   5.1271615,  0.32007337, -0.95729121,   25.507557\   
-		/* F_ALL  0.01 */   6.8331686,   10.088421,   11.745679,   108.79019\   
-		/*        0.05 */   5.4859552,   4.2840335,   1.1083491,   45.083524\   
-		/*        0.10 */   4.8355430,   2.0705299, -0.86649686,   26.985332    
-	)
-	/* CASE 4 */ if (tmp == "ols4 det(strend)") theta = (
-		/* t_0    0.01 */  -3.9591996,0.0092665103,  -3.2784932,  -20.098089\   
-		/*        0.05 */  -3.4091581,  0.76224153,  0.75572437,  -14.450850\   
-		/*        0.10 */  -3.1264299,   1.1007609,  0.40405671,  -3.7484708\   
-		/* t_S/2  0.01 */  -3.4288406,  0.43970705,  -2.9928732,  -7.7696786\   
-		/*        0.05 */  -2.8613813,   1.0097287, -0.86423766,  -1.1243402\   
-		/*        0.10 */  -2.5670798,   1.1690247, -0.48726385,   1.8289946\   
-		/* F_K    0.01 */   8.8079433,   1.3768422,   27.927537,   43.673534\   
-		/*        0.05 */   6.6484906,  -2.4078609,   13.518526,  -6.3163026\   
-		/*        0.10 */   5.6313541,  -3.1794977,   5.3193418,   5.0928481\   
-		/* F_SEAS 0.01 */   7.5430500,   6.4424174,   17.852255,   94.686737\   
-		/*        0.05 */   5.9137395,   1.1626669,   11.496638,  -3.2857448\   
-		/*        0.10 */   5.1309255, -0.38618742,   4.8934131,   2.3557045\   
-		/* F_ALL  0.01 */   7.6191556,   12.071510,   16.260612,   157.81323\   
-		/*        0.05 */   6.2116903,   5.0771543,   9.0521913,   24.511814\   
-		/*        0.10 */   5.5243556,   2.7015249,   1.4485982,   23.006445    
-	)
-	/* CASE 5 */ if (tmp == "ols4 det(mult)") theta = (
-		/* t_0    0.01 */  -3.9588101, -0.26099430,  -6.8041457,  -28.554100\   
-		/*        0.05 */  -3.4103017,  0.60746397,  -2.5274287,  -11.745063\   
-		/*        0.10 */  -3.1270704,  0.92161079,  -1.8381578,  0.62060474\   
-		/* t_S/2  0.01 */  -3.9592924, -0.20648349,  -6.9819350,  -31.230843\   
-		/*        0.05 */  -3.4104150,  0.59059676,  -2.1206633,  -13.207976\   
-		/*        0.10 */  -3.1275135,  0.90402932,  -1.2230855,  -2.8750693\   
-		/* F_K    0.01 */   12.207936,   9.5227497,   22.455666,   358.76220\   
-		/*        0.05 */   9.7445908,   1.5427798,   9.9435242,   98.777146\   
-		/*        0.10 */   8.5712092, -0.98585619,   2.4692880,   52.913858\   
-		/* F_SEAS 0.01 */   10.750947,   16.028405,   21.898973,   446.20257\   
-		/*        0.05 */   8.8662471,   6.7413723,   10.228860,   135.52841\   
-		/*        0.10 */   7.9494832,   3.3764254,   3.6260652,   67.391514\   
-		/* F_ALL  0.01 */   9.9188917,   20.406505,   17.886062,   501.64223\   
-		/*        0.05 */   8.3530514,   10.128553,   9.8759863,   159.10682\   
-		/*        0.10 */   7.5807963,   6.4076414,-0.039221509,   101.85158    
-	)
-	/* CASE 1 */ if (tmp == "gls4 det(const)") theta = (
-		/* t_0    0.01 */  -2.6017744,  -11.576394,   103.59152,  -396.96190\   
-		/*        0.05 */  -1.9890882,  -13.271645,   124.01966,  -460.71773\   
-		/*        0.10 */  -1.6709987,  -14.719768,   140.06090,  -515.29043\   
-		/* t_S/2  0.01 */  -2.5633008, -0.14334257,  -2.9538673,   14.146696\   
-		/*        0.05 */  -1.9396597,  0.29797905,  -3.7835909,   21.564794\   
-		/*        0.10 */  -1.6154096,  0.33501888,  -2.5383989,   13.526894\   
-		/* F_K    0.01 */   4.7455076, 0.088391710,   9.2387492,  -4.5591302\   
-		/*        0.05 */   3.1157636, -0.91730683,   2.3154692,  0.16499043\   
-		/*        0.10 */   2.4101268, -0.98312773, -0.60507862,   11.350452\   
-		/* F_SEAS 0.01 */   3.9375752,   2.0481440,   4.6598029,   8.3126654\   
-		/*        0.05 */   2.7463841,  0.22557615,   2.1941347,  0.12343295\   
-		/*        0.10 */   2.2153354, -0.21665313,   1.2369000, -0.57292537\   
-		/* F_ALL  0.01 */   3.4591416,   13.786047,  -56.194826,   183.58524\   
-		/*        0.05 */   2.5003904,   10.751192,  -52.532820,   129.29991\   
-		/*        0.10 */   2.0644772,   9.6646754,  -51.480407,   116.29608    
-	)
-	/* CASE 2 */ if (tmp == "gls4 det(trend)") theta = (
-		/* t_0    0.01 */  -3.4294600,  -9.7579046,   82.481958,  -310.64282\   
-		/*        0.05 */  -2.8745889,  -10.209661,   100.40630,  -379.15980\   
-		/*        0.10 */  -2.5895772,  -10.773139,   112.83004,  -431.11607\   
-		/* t_S/2  0.01 */  -2.5648603, -0.72207957,  -1.6630053,   5.1855040\   
-		/*        0.05 */  -1.9396038, -0.25439051,  -1.2392589,   9.0240309\   
-		/*        0.10 */  -1.6157063, -0.11295406,  -1.0298877,   7.4431335\   
-		/* F_K    0.01 */   4.7319420,  0.43404756,   8.7469067,   23.626831\   
-		/*        0.05 */   3.1124684,  -1.0782544,   5.9701458,   2.9993925\   
-		/*        0.10 */   2.4105288,  -1.2820898,   4.6041636, -0.48669346\   
-		/* F_SEAS 0.01 */   3.9359790,   2.1304154,   13.614065,  -16.254418\   
-		/*        0.05 */   2.7454947,  0.34711481,   4.7715588,   5.4579053\   
-		/*        0.10 */   2.2152630, -0.15978846,   3.8089946,  -1.9892152\   
-		/* F_ALL  0.01 */   4.4016081,   20.771288,  -121.55971,   503.01758\   
-		/*        0.05 */   3.3400212,   17.111022,  -131.87092,   508.37418\   
-		/*        0.10 */   2.8472804,   15.794686,  -137.36540,   528.29785    
-	)
-	/* CASE 3 */ if (tmp == "gls4 det(seas)") theta = (
-		/* t_0    0.01 */  -2.5990665,  -12.047061,   85.687973,  -313.47376\   
-		/*        0.05 */  -1.9838830,  -13.928391,   115.12810,  -418.81782\   
-		/*        0.10 */  -1.6671559,  -15.262401,   132.19935,  -478.62541\   
-		/* t_S/2  0.01 */  -2.5974222,  -12.235628,   89.523079,  -333.16689\   
-		/*        0.05 */  -1.9841934,  -13.936898,   115.37681,  -419.67485\   
-		/*        0.10 */  -1.6677888,  -15.228615,   131.54416,  -474.62520\   
-		/* F_K    0.01 */   4.7198851,   26.092445,  -76.364389,   193.84426\   
-		/*        0.05 */   3.0977204,   22.073034,  -68.871248,   99.894313\   
-		/*        0.10 */   2.3932811,   20.125496,  -59.807989,   47.881951\   
-		/* F_SEAS 0.01 */   3.8908411,   32.625569,  -95.725256,   261.93441\   
-		/*        0.05 */   2.7031125,   27.816240,  -96.678618,   197.87319\   
-		/*        0.10 */   2.1750663,   25.431190,  -90.365416,   151.30750\   
-		/* F_ALL  0.01 */   3.4294484,   34.789140,  -100.53054,   300.41199\   
-		/*        0.05 */   2.4707113,   29.916552,  -103.76200,   231.20254\   
-		/*        0.10 */   2.0364976,   27.593827,  -100.52671,   190.05771    
-	)
-	/* CASE 4 */ if (tmp == "gls4 det(strend)") theta = (
-		/* t_0    0.01 */  -3.4240594,  -10.555798,   66.839623,  -252.60934\   
-		/*        0.05 */  -2.8694267,  -10.939314,   87.891982,  -332.34765\   
-		/*        0.10 */  -2.5859015,  -11.344668,   99.533099,  -378.36706\   
-		/* t_S/2  0.01 */  -2.6002007,  -12.738076,   87.668208,  -326.35103\   
-		/*        0.05 */  -1.9843278,  -14.491218,   117.00689,  -429.04365\   
-		/*        0.10 */  -1.6677164,  -15.740811,   133.48634,  -483.72754\   
-		/* F_K    0.01 */   4.7204106,   26.102737,  -70.902319,   196.40945\   
-		/*        0.05 */   3.0925571,   22.430856,  -70.177911,   106.56658\   
-		/*        0.10 */   2.3878910,   20.555888,  -63.130510,   60.869493\   
-		/* F_SEAS 0.01 */   3.8906697,   33.381043,  -90.309043,   273.66357\   
-		/*        0.05 */   2.7004043,   28.523640,  -94.299930,   194.36907\   
-		/*        0.10 */   2.1718384,   26.098291,  -89.188768,   145.03976\   
-		/* F_ALL  0.01 */   4.3652945,   41.380478,  -148.50333,   602.59639\   
-		/*        0.05 */   3.3081417,   35.649826,  -161.41505,   543.91920\   
-		/*        0.10 */   2.8154926,   33.249670,  -166.76296,   535.00317    
-	)
-	/* CASE 5 */ if (tmp == "gls4 det(mult)") theta = (
-		/* t_0    0.01 */  -3.4217626,  -13.179493,   71.560370,  -301.72588\   
-		/*        0.05 */  -2.8684513,  -13.120393,   91.332760,  -366.27019\   
-		/*        0.10 */  -2.5849263,  -13.352406,   103.26190,  -410.92894\   
-		/* t_S/2  0.01 */  -3.4250965,  -13.019092,   69.285867,  -291.10874\   
-		/*        0.05 */  -2.8703909,  -13.034822,   90.663643,  -366.62196\   
-		/*        0.10 */  -2.5865534,  -13.274299,   102.48787,  -409.96937\   
-		/* F_K    0.01 */   8.6583190,   54.666891,  -108.73738,   537.09139\   
-		/*        0.05 */   6.5914446,   47.231376,  -173.72113,   638.06151\   
-		/*        0.10 */   5.6307484,   44.497686,  -199.79752,   691.47889\   
-		/* F_SEAS 0.01 */   7.5183670,   64.231225,  -183.85832,   1080.1022\   
-		/*        0.05 */   5.9550030,   56.090770,  -246.30303,   1090.4206\   
-		/*        0.10 */   5.2153158,   52.660717,  -268.92965,   1100.1364\   
-		/* F_ALL  0.01 */   6.8682745,   67.762763,  -215.13830,   1312.4729\   
-		/*        0.05 */   5.5787523,   59.621558,  -273.76368,   1277.0575\   
-		/*        0.10 */   4.9624761,   56.003649,  -294.43467,   1265.3690    
-	)
-	/* None   */ if (tmp == "ols12 det(none)") theta = (
-		/* t_0    0.01 */  -2.5675401,   1.3094475,  -2.3015686,   9.8562761\   
-		/*        0.05 */  -1.9417622,   1.0719636, -0.51224492,  0.58055632\   
-		/*        0.10 */  -1.6175985,  0.96263173,  -1.0662905,   5.0677654\   
-		/* t_S/2  0.01 */  -2.5664128,   1.2292061,  -1.2555395,   6.2523839\   
-		/*        0.05 */  -1.9407732,  0.99387457,  0.34360137,  -1.5542122\   
-		/*        0.10 */  -1.6170914,  0.91633645, -0.54376168,   4.0409648\   
-		/* F_K    0.01 */   4.7322746,  -2.5629962,  -1.1271589,   13.311456\   
-		/*        0.05 */   3.1095037,  -2.0146195,  -1.7868307,   12.504621\   
-		/*        0.10 */   2.4070460,  -1.6520329,  -2.0280066,   12.957738\   
-		/* F_SEAS 0.01 */   2.3456470,  0.28491852,  -1.0546447,   7.1881190\   
-		/*        0.05 */   1.8775094, -0.13830753,  -1.2240437,   5.5672143\   
-		/*        0.10 */   1.6550286, -0.29355936,  -1.0243531,   4.1683709\   
-		/* F_ALL  0.01 */   2.2890432,  0.40020356, -0.62816805,   5.9506023\   
-		/*        0.05 */   1.8481484,-0.080911444, -0.23332386,  0.60589613\   
-		/*        0.10 */   1.6369129, -0.21882533, -0.72160961,   2.8142843    
-	)
-	/* CASE 1 */ if (tmp == "ols12 det(const)") theta = (
-		/* t_0    0.01 */  -3.4307657,   1.2029985,  -2.1075018,   4.2503217\   
-		/*        0.05 */  -2.8610683,   1.1901521, -0.84641464,   1.6992724\   
-		/*        0.10 */  -2.5674250,   1.2274372,  -1.8215069,   7.6229947\   
-		/* t_S/2  0.01 */  -2.5658514,   1.1654154,  0.72217674,  -3.4849549\   
-		/*        0.05 */  -1.9400205,  0.96591540,   1.2559339,  -5.9754130\   
-		/*        0.10 */  -1.6158989,  0.85108610,  0.94671298,  -3.8560344\   
-		/* F_K    0.01 */   4.7347231,  -3.1429516,   3.0630371,  -6.3132977\   
-		/*        0.05 */   3.1113755,  -2.4513097,   1.5869998,  -2.5064560\   
-		/*        0.10 */   2.4088408,  -2.0257630,   1.2244484,  -1.9689176\   
-		/* F_SEAS 0.01 */   2.3447725, 0.025158169,  0.98280235,  -3.6657225\   
-		/*        0.05 */   1.8780538, -0.34713990, -0.21384611,   1.8730848\   
-		/*        0.10 */   1.6550581, -0.45109894, -0.61094604,   3.5495146\   
-		/* F_ALL  0.01 */   2.5342473,  0.57016652, -0.90487963,   10.131331\   
-		/*        0.05 */   2.0695665,-0.019938837, -0.62626988,   3.7168939\   
-		/*        0.10 */   1.8454335, -0.23289325, -0.42314075,   1.5754821    
-	)
-	/* CASE 2 */ if (tmp == "ols12 det(trend)") theta = (
-		/* t_0    0.01 */  -3.9549846,   1.0122235,   3.4984414,  -30.675131\   
-		/*        0.05 */  -3.4083525,   1.2863159,  0.51188055,  -6.9046369\   
-		/*        0.10 */  -3.1255590,   1.3222249,  0.37964221,  -4.9865777\   
-		/* t_S/2  0.01 */  -2.5662560,   1.1300491,  0.40339422,  -3.0012104\   
-		/*        0.05 */  -1.9411086,  0.98045594, -0.15456280,   2.9056916\   
-		/*        0.10 */  -1.6165843,  0.84099081, 0.091448416,   1.7285454\   
-		/* F_K    0.01 */   4.7319190,  -3.4930734,   1.4612942,   13.170863\   
-		/*        0.05 */   3.1100357,  -2.6862001,  0.70787752,   7.7103220\   
-		/*        0.10 */   2.4080743,  -2.2397875,   1.1979622,   1.7845587\   
-		/* F_SEAS 0.01 */   2.3445369, -0.11785483, -0.63097494,   10.633739\   
-		/*        0.05 */   1.8777836, -0.51559365,-0.067879271,   3.9232476\   
-		/*        0.10 */   1.6550991, -0.61494772, -0.33241107,   5.1974024\   
-		/* F_ALL  0.01 */   2.7887716,  0.98176025,  -5.6804247,   39.999899\   
-		/*        0.05 */   2.3078427, 0.057863104,  -1.3829160,   11.691416\   
-		/*        0.10 */   2.0734750, -0.22504063, -0.44292362,   4.0147672    
-	)
-	/* CASE 3 */ if (tmp == "ols12 det(seas)") theta = (
-		/* t_0    0.01 */  -3.4305843,   2.3483579,  -3.6773595,   5.3848125\   
-		/*        0.05 */  -2.8622944,   2.2297365,  -2.8249245,   8.4082381\   
-		/*        0.10 */  -2.5677525,   2.0958616,  -2.4516818,   10.745195\   
-		/* t_S/2  0.01 */  -3.4305505,   2.3500403,  -3.6558281,   4.4179047\   
-		/*        0.05 */  -2.8606026,   2.0657875,  0.15886793,  -6.0454210\   
-		/*        0.10 */  -2.5655316,   1.9159787,  0.87515889,  -6.1630405\   
-		/* F_K    0.01 */   8.8059579,  -10.372729,   13.962657,-0.026354168\   
-		/*        0.05 */   6.6439349,  -8.9382092,   7.0052185,  0.87993246\   
-		/*        0.10 */   5.6291142,  -8.0390517,   5.5872678,  -5.0031789\   
-		/* F_SEAS 0.01 */   5.1879385,   1.8400227,  0.83055765,   28.431909\   
-		/*        0.05 */   4.4703393,  0.12985135,  -1.4541350,   15.043602\   
-		/*        0.10 */   4.1108956, -0.55490497,  -2.3373856,   11.801312\   
-		/* F_ALL  0.01 */   5.0832624,   2.4113652,   2.7749309,   15.916600\   
-		/*        0.05 */   4.4050600,  0.57786059, -0.43861369,   8.9351938\   
-		/*        0.10 */   4.0639292, -0.15341110,  -1.9719314,   10.047546    
-	)
-	/* CASE 4 */ if (tmp == "ols12 det(strend)") theta = (
-		/* t_0    0.01 */  -3.9559888,   2.3216257,  -2.0198937,  -4.5424273\   
-		/*        0.05 */  -3.4088741,   2.3214439, -0.85205799,  0.88782690\   
-		/*        0.10 */  -3.1255230,   2.2260245,  0.36176910,  -1.8467394\   
-		/* t_S/2  0.01 */  -3.4282036,   2.1868232,  -1.0145889,  -6.0207827\   
-		/*        0.05 */  -2.8612384,   2.1208895, -0.96760247,   1.7471590\   
-		/*        0.10 */  -2.5661124,   1.9492966,  0.19192629,  -1.2086890\   
-		/* F_K    0.01 */   8.8084506,  -11.014045,   17.130188,  -7.8454988\   
-		/*        0.05 */   6.6445821,  -9.2838275,   7.5795355,  0.43730924\   
-		/*        0.10 */   5.6294078,  -8.3078736,   5.8984249,  -5.4548148\   
-		/* F_SEAS 0.01 */   5.1872176,   1.6501231,   1.3986009,   22.779383\   
-		/*        0.05 */   4.4699058,0.0051320780,  -2.0261104,   15.795071\   
-		/*        0.10 */   4.1118809, -0.77106095, -0.95479506,   1.6726229\   
-		/* F_ALL  0.01 */   5.3142769,   2.6984230,   2.4181515,   19.104695\   
-		/*        0.05 */   4.6223044,  0.79321478,  -2.1911885,   17.976482\   
-		/*        0.10 */   4.2759089,-0.099684413,  -1.6781388,   5.9888628    
-	)
-	/* CASE 5 */ if (tmp == "ols12 det(mult)") theta = (
-		/* t_0    0.01 */  -3.9559128,   2.1481761,  -5.6798976,   6.2843492\   
-		/*        0.05 */  -3.4087024,   2.1353073,  -2.8526172,   10.533851\   
-		/*        0.10 */  -3.1262605,   2.0826855,  -1.8548174,   11.965616\   
-		/* t_S/2  0.01 */  -3.9600056,   2.3310207,  -8.2349019,   17.322549\   
-		/*        0.05 */  -3.4120999,   2.2749461,  -4.6162299,   17.309801\   
-		/*        0.10 */  -3.1281091,   2.1448211,  -2.4136137,   12.862881\   
-		/* F_K    0.01 */   12.214080,  -14.953704,   37.803806,  -35.469902\   
-		/*        0.05 */   9.7501738,  -13.736069,   21.923671,  -48.117166\   
-		/*        0.10 */   8.5753322,  -12.681100,   14.044172,  -38.983239\   
-		/* F_SEAS 0.01 */   7.9955643,   5.5364164,   9.6733272,   66.803089\   
-		/*        0.05 */   7.1481837,   2.2480373,   3.1483006,   14.525138\   
-		/*        0.10 */   6.7192513,  0.80714794,  0.59725141,  -1.3134692\   
-		/* F_ALL  0.01 */   7.8673893,   6.5760940,   10.458514,   64.373974\   
-		/*        0.05 */   7.0632075,   3.0625000,   4.7586321,   7.0607786\   
-		/*        0.10 */   6.6546712,   1.5835817,  0.27545972,   3.4407029    
-	)
-	/* CASE 1 */ if (tmp == "gls12 det(const)") theta = (
-		/* t_0    0.01 */  -2.6064538,  -10.175621,   107.06159,  -402.02016\   
-		/*        0.05 */  -1.9928579,  -12.360973,   127.92231,  -477.93486\   
-		/*        0.10 */  -1.6750552,  -13.950681,   143.98809,  -538.39363\   
-		/* t_S/2  0.01 */  -2.5653690,   1.0884361,  -2.5664519,   12.626518\   
-		/*        0.05 */  -1.9399909,  0.88741346, -0.83355204,   5.3743644\   
-		/*        0.10 */  -1.6159129,  0.77305443, -0.56572100,   4.4067282\   
-		/* F_K    0.01 */   4.7332408,  -2.6292837,  -1.6384555,   15.680200\   
-		/*        0.05 */   3.1100621,  -2.0903709,  -2.0046105,   16.114836\   
-		/*        0.10 */   2.4080405,  -1.7772591, -0.77557285,   7.3328665\   
-		/* F_SEAS 0.01 */   2.3426785,  0.42808389,  -4.0327865,   23.752202\   
-		/*        0.05 */   1.8781229, -0.19242857, -0.86833969,   5.3513218\   
-		/*        0.10 */   1.6547904, -0.28778292,  -1.6601140,   8.7904756\   
-		/* F_ALL  0.01 */   2.2801347,   3.5575784,  -20.034165,   55.871893\   
-		/*        0.05 */   1.8413546,   2.8052868,  -18.320792,   46.396554\   
-		/*        0.10 */   1.6302099,   2.5580081,  -18.336290,   46.626318    
-	)
-	/* CASE 2 */ if (tmp == "gls12 det(trend)") theta = (
-		/* t_0    0.01 */  -3.4304315,  -7.4282461,   91.886777,  -356.69718\   
-		/*        0.05 */  -2.8781125,  -8.4054363,   104.26608,  -402.18423\   
-		/*        0.10 */  -2.5934679,  -9.1778755,   114.42316,  -445.30801\   
-		/* t_S/2  0.01 */  -2.5646271,  0.77224587,  0.39600462,  -2.0871711\   
-		/*        0.05 */  -1.9396988,  0.65851311,   1.0901346,  -4.1652911\   
-		/*        0.10 */  -1.6155446,  0.57221896,   1.1731581,  -4.6940397\   
-		/* F_K    0.01 */   4.7325103,  -2.8332203,   2.1462070,   6.5769371\   
-		/*        0.05 */   3.1102995,  -2.2223455,  0.39148271,   7.1689207\   
-		/*        0.10 */   2.4073859,  -1.7890958,  -1.0971038,   13.233966\   
-		/* F_SEAS 0.01 */   2.3441970,  0.24263481, -0.16043800,   7.1934005\   
-		/*        0.05 */   1.8770934, -0.16308213,  -1.4027531,   11.669285\   
-		/*        0.10 */   1.6550325, -0.34899254, -0.53525570,   5.8125377\   
-		/* F_ALL  0.01 */   2.5458633,   5.4555905,  -48.924177,   195.25074\   
-		/*        0.05 */   2.0850750,   4.6714437,  -49.067748,   194.37183\   
-		/*        0.10 */   1.8627893,   4.3530181,  -48.705273,   192.25109    
-	)
-	/* CASE 3 */ if (tmp == "gls12 det(seas)") theta = (
-		/* t_0    0.01 */  -2.6032254,  -10.565431,   89.999290,  -324.73774\   
-		/*        0.05 */  -1.9900710,  -12.720026,   114.68568,  -416.39375\   
-		/*        0.10 */  -1.6723983,  -14.264588,   132.26462,  -483.87790\   
-		/* t_S/2  0.01 */  -2.6033922,  -10.571855,   90.112070,  -326.24338\   
-		/*        0.05 */  -1.9882113,  -12.875656,   117.75139,  -433.64868\   
-		/*        0.10 */  -1.6700677,  -14.477611,   136.40506,  -506.43205\   
-		/* F_K    0.01 */   4.7221492,   22.174520,  -129.90660,   361.83506\   
-		/*        0.05 */   3.0965730,   20.490423,  -109.26157,   251.84211\   
-		/*        0.10 */   2.3935497,   19.062754,  -90.431116,   167.21374\   
-		/* F_SEAS 0.01 */   2.3262363,   19.097837,  -44.878795,   56.146641\   
-		/*        0.05 */   1.8606476,   16.958423,  -38.289220,   16.810367\   
-		/*        0.10 */   1.6390210,   15.815438,  -33.022949,  -9.2209065\   
-		/* F_ALL  0.01 */   2.2664664,   20.290791,  -51.106630,   72.442815\   
-		/*        0.05 */   1.8262331,   18.238574,  -47.567433,   47.302576\   
-		/*        0.10 */   1.6157800,   17.136718,  -43.799072,   28.997292    
-	)
-	/* CASE 4 */ if (tmp == "gls12 det(strend)") theta = (
-		/* t_0    0.01 */  -3.4262229,  -7.9358366,   72.645255,  -264.86438\   
-		/*        0.05 */  -2.8737864,  -8.9013045,   89.260973,  -338.73215\   
-		/*        0.10 */  -2.5904240,  -9.5647527,   99.205847,  -380.26877\   
-		/* t_S/2  0.01 */  -2.6033096,  -10.851371,   91.946728,  -337.23634\   
-		/*        0.05 */  -1.9890582,  -12.985181,   116.53786,  -426.26983\   
-		/*        0.10 */  -1.6704546,  -14.597529,   135.88504,  -502.82602\   
-		/* F_K    0.01 */   4.7219074,   22.132648,  -126.63915,   356.32214\   
-		/*        0.05 */   3.0964846,   20.463844,  -106.47170,   239.52831\   
-		/*        0.10 */   2.3940686,   19.002652,  -86.878466,   147.08193\   
-		/* F_SEAS 0.01 */   2.3260625,   19.106758,  -42.357516,   44.817087\   
-		/*        0.05 */   1.8601860,   17.015625,  -37.070350,   11.463137\   
-		/*        0.10 */   1.6382999,   15.895696,  -32.409380,  -12.082042\   
-		/* F_ALL  0.01 */   2.5298922,   22.052039,  -73.866840,   189.47025\   
-		/*        0.05 */   2.0693866,   19.910300,  -71.399675,   168.54082\   
-		/*        0.10 */   1.8476919,   18.791946,  -68.234817,   151.99540    
-	)
-	/* CASE 5 */ if (tmp == "gls12 det(mult)") theta = (
-		/* t_0    0.01 */  -3.4255075,  -10.916232,   78.735441,  -301.87954\   
-		/*        0.05 */  -2.8735277,  -11.421414,   93.029268,  -359.18202\   
-		/*        0.10 */  -2.5897606,  -11.918101,   103.72760,  -405.92011\   
-		/* t_S/2  0.01 */  -3.4306407,  -10.619913,   73.569174,  -276.34133\   
-		/*        0.05 */  -2.8764177,  -11.285219,   90.881955,  -348.71474\   
-		/*        0.10 */  -2.5927494,  -11.781383,   101.68756,  -396.43024\   
-		/* F_K    0.01 */   8.6680306,   41.175588,  -206.52703,   763.13099\   
-		/*        0.05 */   6.5991203,   39.046128,  -242.56219,   878.43064\   
-		/*        0.10 */   5.6375963,   38.436568,  -261.67489,   952.63835\   
-		/* F_SEAS 0.01 */   5.2745442,   46.189689,  -199.46349,   862.48093\   
-		/*        0.05 */   4.6063816,   43.236638,  -217.73805,   876.83087\   
-		/*        0.10 */   4.2719648,   41.957602,  -226.62313,   887.03499\   
-		/* F_ALL  0.01 */   5.1863965,   47.703900,  -211.37367,   928.73124\   
-		/*        0.05 */   4.5515347,   44.753360,  -231.17955,   948.01106\   
-		/*        0.10 */   4.2336770,   43.432724,  -240.63387,   962.66299    
-	)
-
-	// return critical values                                                   
-	return(colshape(theta[,1] + theta[,2] * (N/s)^-1 + theta[,3] * (N/s)^-2    +
-	                theta[,4] * (N/s)^-3, 3))
+	if (rows(hcv) != 1 | cols(hcv) != 15) return(J(0, 3, .))
+	return(colshape(hcv, 3))
 }
+
+/* ========================================================================== */
+/*  R mode: the auto.arima() algorithm of the R package forecast (9.0)        */
+/*  nsdiffs(test = "seas") with an STL port, ndiffs(test = "kpss"), CSS and   */
+/*  ML fits, the stepwise search of Hyndman and Khandakar (2008)              */
+/* ========================================================================== */
+
+struct _aa_r
+{
+	struct _aa_errors scalar errors
+	`SS' depv, indv, touse, o_arima, ic, iw
+	`RS' m, d, D, n, iter, approx, offset, trace, invroot, ad, am, k, engine
+	real colvector y, w
+	`RM' X, Z, R
+}
+
+`RS' _aa_isconst(real colvector x0)
+{
+	/* is.constant(): all.equal(x, rep(x[1], length(x)))                      */
+	real colvector x, out, t
+	`RS' xy, xn
+	x = select(x0, x0 :< .)
+	if (rows(x) <= 1) return(1)
+	out = (x :== x[1])
+	if (all(out)) return(1)
+	t  = select(x, !out)
+	xy = sum(abs(t :- x[1])) / rows(t)
+	xn = sum(abs(t)) / rows(t)
+	if (xn < . & xn > 1.5e-8) xy = xy / xn
+	return(xy <= 1.5e-8)
+}
+
+`RM' _aa_diff(`RM' x, `RS' lag, `RS' k)
+{
+	`RM' y
+	`RS' i
+	y = x
+	for (i = 1; i <= k; i++) {
+		if (rows(y) <= lag) return(J(0, cols(x), .))
+		y = y[|lag+1,1\rows(y),.|] - y[|1,1\rows(y)-lag,.|]
+	}
+	return(y)
+}
+
+`RS' _aa_kpss(real colvector x)
+{
+	/* urca::ur.kpss(x, type = "mu", use.lag = trunc(3 * sqrt(n) / 13))       */
+	real colvector e, S
+	`RS' n, l, s2, i, out
+	n   = rows(x)
+	l   = trunc(3 * sqrt(n) / 13)
+	e   = x :- mean(x)
+	S   = runningsum(e)
+	s2  = sum(e:^2) / n
+	out = 0
+	for (i = 1; i <= l; i++) out = out + (1 - i / (l + 1)) *
+	                               (e[|i+1\n|]' * e[|1\n-i|])
+	return((sum(S:^2) / n^2) / (s2 + 2 / n * out))
+}
+
+`RS' _aa_kpss_p(`RS' stat)
+{
+	/* approx(cval, c(.10, .05, .025, .01), xout = stat, rule = 2)            */
+	`RM' cv, pv
+	`RS' i
+	cv = (0.347, 0.463, 0.574, 0.739)
+	pv = (0.10,  0.05,  0.025, 0.01 )
+	if (stat <= cv[1]) return(pv[1])
+	if (stat >= cv[4]) return(pv[4])
+	for (i = 1; i < 4; i++) {
+		if (stat <= cv[i+1]) return(pv[i] + (pv[i+1] - pv[i]) *
+		                            (stat - cv[i]) / (cv[i+1] - cv[i]))
+	}
+	return(pv[4])
+}
+
+`RS' _aa_stlest(real colvector y, `RS' n, `RS' len, `RS' ideg, `RS' xs,
+                `RS' nleft, `RS' nright, real colvector w, `RS' ok)
+{
+	/* stlest of stl.f (Cleveland et al., 1990), without robustness weights  */
+	`RS' range, h, h9, h1, a, b, c, j, r, ys
+	range = n - 1
+	h     = max((xs - nleft, nright - xs))
+	if (len > n) h = h + trunc((len - n) / 2)
+	h9    = .999 * h
+	h1    = .001 * h
+	a     = 0
+	for (j = nleft; j <= nright; j++) {
+		w[j] = 0
+		r    = abs(j - xs)
+		if (r <= h9) {
+			if (r <= h1) w[j] = 1
+			else         w[j] = (1 - (r / h)^3)^3
+			a = a + w[j]
+		}
+	}
+	if (a <= 0) {
+		ok = 0
+		return(.)
+	}
+	ok = 1
+	for (j = nleft; j <= nright; j++) w[j] = w[j] / a
+	if (h > 0 & ideg > 0) {
+		a = 0
+		for (j = nleft; j <= nright; j++) a = a + w[j] * j
+		b = xs - a
+		c = 0
+		for (j = nleft; j <= nright; j++) c = c + w[j] * (j - a)^2
+		if (sqrt(c) > .001 * range) {
+			b = b / c
+			for (j = nleft; j <= nright; j++) w[j] = w[j] * (b * (j - a) + 1)
+		}
+	}
+	ys = 0
+	for (j = nleft; j <= nright; j++) ys = ys + w[j] * y[j]
+	return(ys)
+}
+
+real colvector _aa_stless(real colvector y, `RS' n, `RS' len, `RS' ideg,
+                          `RS' njump)
+{
+	real colvector ys, res
+	`RS' newnj, nleft, nright, nsh, i, j, k, ok, delta
+	ys  = J(n, 1, 0)
+	res = J(n, 1, 0)
+	ok  = 0
+	if (n < 2) {
+		ys[1] = y[1]
+		return(ys)
+	}
+	newnj = min((njump, n - 1))
+	nleft = nright = 0
+	if (len >= n) {
+		nleft  = 1
+		nright = n
+		for (i = 1; i <= n; i = i + newnj) {
+			ys[i] = _aa_stlest(y, n, len, ideg, i, nleft, nright, res, ok)
+			if (! ok) ys[i] = y[i]
+		}
+	}
+	else if (newnj == 1) {
+		nsh    = trunc((len + 1) / 2)
+		nleft  = 1
+		nright = len
+		for (i = 1; i <= n; i++) {
+			if (i > nsh & nright != n) {
+				nleft++
+				nright++
+			}
+			ys[i] = _aa_stlest(y, n, len, ideg, i, nleft, nright, res, ok)
+			if (! ok) ys[i] = y[i]
+		}
+	}
+	else {
+		nsh = trunc((len + 1) / 2)
+		for (i = 1; i <= n; i = i + newnj) {
+			if (i < nsh) {
+				nleft  = 1
+				nright = len
+			}
+			else if (i >= n - nsh + 1) {
+				nleft  = n - len + 1
+				nright = n
+			}
+			else {
+				nleft  = i - nsh + 1
+				nright = len + i - nsh
+			}
+			ys[i] = _aa_stlest(y, n, len, ideg, i, nleft, nright, res, ok)
+			if (! ok) ys[i] = y[i]
+		}
+	}
+	if (newnj != 1) {
+		for (i = 1; i <= n - newnj; i = i + newnj) {
+			delta = (ys[i+newnj] - ys[i]) / newnj
+			for (j = i + 1; j <= i + newnj - 1; j++) ys[j] = ys[i] + delta * (j - i)
+		}
+		k = trunc((n - 1) / newnj) * newnj + 1
+		if (k != n) {
+			ys[n] = _aa_stlest(y, n, len, ideg, n, nleft, nright, res, ok)
+			if (! ok) ys[n] = y[n]
+			if (k != n - 1) {
+				delta = (ys[n] - ys[k]) / (n - k)
+				for (j = k + 1; j <= n - 1; j++) ys[j] = ys[k] + delta * (j - k)
+			}
+		}
+	}
+	return(ys)
+}
+
+real colvector _aa_stlss(real colvector y, `RS' n, `RS' np, `RS' ns,
+                         `RS' isdeg, `RS' nsjump)
+{
+	real colvector season, work1, work2, work4
+	`RS' j, k, i, nright, nleft, ok, mm
+	season = J(n + 2 * np, 1, 0)
+	ok     = 0
+	for (j = 1; j <= np; j++) {
+		k     = trunc((n - j) / np) + 1
+		work1 = J(k, 1, .)
+		for (i = 1; i <= k; i++) work1[i] = y[(i - 1) * np + j]
+		work2 = J(k + 2, 1, 0)
+		work2[|2\k+1|] = _aa_stless(work1, k, ns, isdeg, nsjump)
+		work4 = J(k, 1, 0)
+		nright = min((ns, k))
+		work2[1] = _aa_stlest(work1, k, ns, isdeg, 0, 1, nright, work4, ok)
+		if (! ok) work2[1] = work2[2]
+		nleft = max((1, k - ns + 1))
+		work2[k+2] = _aa_stlest(work1, k, ns, isdeg, k + 1, nleft, k, work4, ok)
+		if (! ok) work2[k+2] = work2[k+1]
+		for (mm = 1; mm <= k + 2; mm++) season[(mm - 1) * np + j] = work2[mm]
+	}
+	return(season)
+}
+
+real colvector _aa_stlma(real colvector x, `RS' n, `RS' len)
+{
+	real colvector ave
+	`RS' newn, v, j
+	newn   = n - len + 1
+	ave    = J(newn, 1, 0)
+	v      = sum(x[|1\len|])
+	ave[1] = v / len
+	for (j = 2; j <= newn; j++) {
+		v      = v - x[j-1] + x[len+j-1]
+		ave[j] = v / len
+	}
+	return(ave)
+}
+
+`RS' _aa_nextodd(`RS' x)
+{
+	`RS' y
+	y = round(x)
+	if (abs(y - x) == .5 & mod(y, 2)) y = y - 1  /* R rounds half to even */
+	return(mod(y, 2) ? y : y + 1)
+}
+
+`RS' _aa_seas(real colvector y, `RS' m)
+{
+	/* seas.heuristic(): mstl() = stl(x, s.window = 11) for one season       */
+	real colvector season, trend, w1, w2, w3, rem
+	`RS' n, ns, nt, nl, j
+	n  = rows(y)
+	ns = 11
+	nt = _aa_nextodd(ceil(1.5 * m / (1 - 1.5 / ns)))
+	nl = _aa_nextodd(m)
+	nt = max((3, nt)); if (! mod(nt, 2)) nt++
+	nl = max((3, nl)); if (! mod(nl, 2)) nl++
+	trend  = J(n, 1, 0)
+	season = J(n, 1, 0)
+	for (j = 1; j <= 2; j++) {
+		w1     = y - trend
+		w2     = _aa_stlss(w1, n, m, ns, 0, ceil(ns / 10))
+		w3     = _aa_stlma(_aa_stlma(_aa_stlma(w2, n + 2 * m, m),
+		                   n + m + 1, m), n + 2, 3)
+		w1     = _aa_stless(w3, n, nl, 1, ceil(nl / 10))
+		season = w2[|m+1\m+n|] - w1
+		w1     = y - season
+		trend  = _aa_stless(w1, n, nt, 1, ceil(nt / 10))
+	}
+	rem = y - season - trend
+	return(max((0, min((1, 1 - variance(rem) / variance(rem + season))))))
+}
+
+void _aa_expand(`RM' b, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' m, `RM' phi,
+                `RM' theta)
+{
+	/* full AR and MA polynomials of a multiplicative SARMA (R's transPars)   */
+	`RS' i, j
+	phi   = J(1, p + P * m, 0)
+	theta = J(1, q + Q * m, 0)
+	for (i = 1; i <= p; i++) phi[i]   = b[i]
+	for (i = 1; i <= q; i++) theta[i] = b[p+i]
+	for (j = 1; j <= P; j++) {
+		phi[j*m] = phi[j*m] + b[p+q+j]
+		for (i = 1; i <= p; i++) phi[j*m+i] = phi[j*m+i] - b[i] * b[p+q+j]
+	}
+	for (j = 1; j <= Q; j++) {
+		theta[j*m] = theta[j*m] + b[p+q+P+j]
+		for (i = 1; i <= q; i++) theta[j*m+i] = theta[j*m+i] + b[p+i] *
+		                                        b[p+q+P+j]
+	}
+}
+
+`RS' _aa_css_ssq(`RM' b, real colvector w, `RM' Z, `RM' sp, `RS' nu)
+{
+	/* conditional sum of squares of R's ARIMA_CSS on the differenced data    */
+	real colvector u, e
+	`RM' phi, theta
+	`RS' na, l, j, tmp, ssq, lp, lq, ncond
+	na = sp[1] + sp[2] + sp[3] + sp[4]
+	_aa_expand(b, sp[1], sp[2], sp[3], sp[4], sp[5], phi, theta)
+	u  = cols(Z) ? w - Z * b[|na+1\na+cols(Z)|]' : w
+	lp = cols(phi)
+	lq = cols(theta)
+	ncond = sp[6]
+	e   = J(rows(u), 1, 0)
+	ssq = nu = 0
+	for (l = ncond + 1; l <= rows(u); l++) {
+		tmp = u[l]
+		for (j = 1; j <= lp; j++) tmp = tmp - phi[j] * u[l-j]
+		for (j = 1; j <= min((l - ncond - 1, lq)); j++) tmp = tmp - theta[j] *
+		                                                     e[l-j]
+		e[l] = tmp
+		ssq  = ssq + tmp^2
+		nu++
+	}
+	return(ssq)
+}
+
+void _aa_css_eval(`RS' todo, `RM' b, real colvector w, `RM' Z, `RM' sp,
+                  `RS' v, `RM' g, `RM' H)
+{
+	`RS' nu, ssq
+	nu  = 0
+	ssq = _aa_css_ssq(b, w, Z, sp, nu)
+	v   = -0.5 * log(ssq / nu)
+	if (ssq >= . | ssq <= 0) v = .
+}
+
+`RM' _aa_css(real colvector w, `RM' Z, `RM' sp, `RS' conv, `RS' sig2,
+             `RS' bad)
+{
+	/* CSS estimates (ar, ma, sar, sma, xreg) as optim() in stats::arima      */
+	transmorphic S
+	`RM' b
+	`RS' na, nu, rc
+	na = sp[1] + sp[2] + sp[3] + sp[4]
+	b  = J(1, na, 0)
+	if (cols(Z)) b = b, qrsolve(Z, w)'
+	conv = 1
+	bad  = 0
+	if (cols(b)) {
+		S = optimize_init()
+		optimize_init_evaluator(S, &_aa_css_eval())
+		optimize_init_evaluatortype(S, "d0")
+		optimize_init_params(S, b)
+		optimize_init_argument(S, 1, w)
+		optimize_init_argument(S, 2, Z)
+		optimize_init_argument(S, 3, sp)
+		optimize_init_technique(S, "nr")
+		optimize_init_conv_maxiter(S, 100)
+		optimize_init_singularHmethod(S, "hybrid")
+		optimize_init_tracelevel(S, "none")
+		optimize_init_verbose(S, 0)
+		optimize_init_conv_warning(S, "off")
+		rc = _optimize(S)
+		if (rc) {
+			conv = 0
+			bad  = 1
+		}
+		else {
+			b    = optimize_result_params(S)
+			conv = optimize_result_converged(S)
+		}
+	}
+	nu   = 0
+	sig2 = _aa_css_ssq(b, w, Z, sp, nu) / nu
+	return(b)
+}
+
+`RS' _aa_archeck(`RM' ar)
+{
+	`RM' c
+	`RS' p
+	if (! cols(ar)) return(1)
+	c = (1, -ar)
+	p = max(selectindex(c :!= 0)) - 1
+	if (! p) return(1)
+	return(all(abs(polyroots(c[|1\p+1|])) :> 1))
+}
+
+`RS' _aa_minroot(`RM' phi, `RM' theta)
+{
+	`RM' k
+	`RS' minroot
+	minroot = 2
+	if (cols(phi)) {
+		k = selectindex(abs(phi) :> 1e-8)
+		if (length(k)) minroot = min((minroot,
+		                min(abs(polyroots((1, -phi[|1\max(k)|]))))))
+	}
+	if (cols(theta)) {
+		k = selectindex(abs(theta) :> 1e-8)
+		if (length(k)) minroot = min((minroot,
+		                min(abs(polyroots((1,  theta[|1\max(k)|]))))))
+	}
+	return(minroot)
+}
+
+`SS' _aa_label(`RS' p, `RS' d, `RS' q, `RS' P, `RS' D, `RS' Q, `RS' m, `RS' c)
+{
+	`SS' s
+	s = "ARIMA(" + strofreal(p) + "," + strofreal(d) + "," + strofreal(q) + ")"
+	if (P + D + Q) s = s + "(" + strofreal(P) + "," + strofreal(D) + "," +
+	                   strofreal(Q) + ")[" + strofreal(m) + "]"
+	if (d + D == 0) s = s + (c ? " with non-zero mean" : " with zero mean")
+	if (d + D == 1) s = s + (c ? " with drift" : "")
+	return(s)
+}
+
+`SS' _aa_cmd(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+            | `SS' from, `RS' iter)
+{
+	return("arima " + s.depv + " " + s.indv + " if " + s.touse + " " + s.iw +
+	       ", arima(" + strofreal(p) + " " + strofreal(s.d) + " "         +
+	       strofreal(q) + ") "                                            +
+	       (P + s.D + Q ? "sarima(" + strofreal(P) + " " + strofreal(s.D) +
+	       " " + strofreal(Q) + " " + strofreal(s.m) + ") " : "")         +
+	       (c ? "" : "noconstant ") + "iterate(" +
+	       strofreal(iter < . ? iter : s.iter) + ") " +
+	       (from != "" ? "from(" + from + ", copy) " : "") + s.o_arima)
+}
+
+`RS' _aa_run(`SS' cmd, `RS' quiet)
+{
+	`RS' rc
+	if (! quiet) return(_stata(cmd, 0, 1))
+	rc = _stata("capture quietly " + cmd, 1, 1)
+	return(rc ? rc : c("rc"))
+}
+
+`RM' _aa_regs(struct _aa_r scalar s, `RS' c)
+{
+	/* differenced regressors: xreg and the drift or the mean                 */
+	`RM' Z
+	Z = s.Z
+	if (c & s.d + s.D == 0) Z = J(rows(s.w), 1, 1), Z
+	if (c & s.d + s.D == 1) Z = _aa_diff(_aa_diff((1::s.n), s.m, s.D), 1,
+	                                     s.d), Z
+	return(Z)
+}
+
+`SS' _aa_from(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+              `RM' b0, `RS' conv, `RS' sig2)
+{
+	/* starting values from CSS (as CSS-ML in R), in the order of e(b)       */
+	`RM' Z, b
+	`RS' na
+	`SS' fm
+	fm = st_tempname()
+	na = p + q + P + Q
+	Z  = _aa_regs(s, c)
+	b  = conv ? b0 : (J(1, na, 0), (cols(Z) ? qrsolve(Z, s.w)' : J(1, 0, .)))
+	st_matrix(fm, ((cols(s.Z) ? b[|na+c+1\na+cols(Z)|] : J(1, 0, .)),
+	               (c ? b[na+1] * Z[1,1] : J(1, 0, .)),
+	               (na ? b[|1\na|] : J(1, 0, .)),
+	               sqrt((sig2 > 0 & sig2 < . ? sig2 : variance(s.w)))))
+	return(fm)
+}
+
+`RS' _aa_ml(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+            `SS' fm)
+{
+	/* ML from the CSS and from the default starting values: the higher      */
+	/* likelihood is kept in e(); the first fit is held (_estimates hold)    */
+	/* and restored instead of being estimated again                         */
+	`RS' rc, ll1, ll2
+	`SS' hn, cmd
+	hn  = st_tempname()
+	rc  = _aa_run(_aa_cmd(s, p, q, P, Q, c, fm), s.trace < 2)
+	if (rc == 1) exit(error(1))                      /* the break key */
+	if (! rc) rc = ! st_numscalar("e(converged)")
+	ll1 = rc ? . : st_numscalar("e(ll)")
+	if (ll1 < .) if (_stata("_estimates hold " + hn, 1)) ll1 = .
+	cmd = _aa_cmd(s, p, q, P, Q, c)
+	rc  = _aa_run(cmd, s.trace < 2)
+	if (rc == 1) {                                   /* the break key */
+		if (ll1 < .) (void) _stata("_estimates unhold " + hn, 1)
+		exit(error(1))
+	}
+	(void) _aa_note_rc(s.errors, cmd, ll1 < . ? 0 : rc)
+	if (! rc) rc = ! st_numscalar("e(converged)")
+	ll2 = rc ? . : st_numscalar("e(ll)")
+	if (ll2 < . & (ll1 >= . | ll2 >= ll1)) {
+		if (ll1 < .) (void) _stata("_estimates drop " + hn, 1)
+		return(0)
+	}
+	if (ll1 >= .)                          return(430)
+	return(_stata("_estimates unhold " + hn, 1) ? 430 : 0)
+}
+
+`RM' _aa_mainvert(`RM' ma, `RS' scale)
+{
+	/* maInvert() of stats::arima: reflect the MA roots inside the unit       */
+	/* circle; scale: the factor of sigma that keeps the likelihood          */
+	complex rowvector r, x
+	`RM' c, k
+	`RS' q, q0, i
+	scale = 1
+	q = cols(ma)
+	if (! q) return(ma)
+	c  = (1, ma)
+	q0 = max(selectindex(c :!= 0)) - 1
+	if (! q0) return(ma)
+	r  = polyroots(c[|1\q0+1|])
+	k  = selectindex(abs(r) :< 1)
+	if (! length(k)) return(ma)
+	for (i = 1; i <= length(k); i++) {
+		scale   = scale / abs(r[k[i]])
+		r[k[i]] = 1 / r[k[i]]
+	}
+	x = C(1)
+	for (i = 1; i <= cols(r); i++) x = (x, C(0)) - (C(0), x) / r[i]
+	return((Re(x[|2\cols(x)|]), J(1, q - q0, 0)))
+}
+
+`RM' _aa_ebarma(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q,
+                `RM' idx)
+{
+	/* the ARMA coefficients of e(b) as (ar, ma, sar, sma) and their columns */
+	string matrix cs
+	`RM' eb, b
+	`RS' i, j, lag
+	eb  = st_matrix("e(b)")
+	cs  = st_matrixcolstripe("e(b)")
+	b   = J(1, p + q + P + Q, 0)
+	idx = J(1, p + q + P + Q, .)
+	for (i = 1; i <= cols(eb); i++) {
+		if (! regexm(cs[i,2], "^L([0-9]*)\.(ar|ma)$")) continue
+		lag = regexs(1) == "" ? 1 : strtoreal(regexs(1))
+		j   = .
+		if (cs[i,1] == "ARMA") j = regexs(2) == "ar" ? lag : p + lag
+		else if (cs[i,1] == "ARMA" + strofreal(s.m)) {
+			/* the lags of a seasonal equation are multiples of the period  */
+			j = regexs(2) == "ar" ? p + q + lag : p + q + P + lag
+		}
+		if (j < .) {
+			b[j]   = eb[i]
+			idx[j] = i
+		}
+	}
+	return(b)
+}
+
+`RM' _aa_inv(`RM' b, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' scale)
+{
+	/* maInvert() of the non-seasonal and the seasonal MA polynomials        */
+	`RM' bi
+	`RS' s1, s2
+	bi = b
+	s1 = s2 = 1
+	if (q) bi[|p+1\p+q|]         = _aa_mainvert(b[|p+1\p+q|], s1)
+	if (Q) bi[|p+q+P+1\p+q+P+Q|] = _aa_mainvert(b[|p+q+P+1\p+q+P+Q|], s2)
+	scale = s1 * s2
+	return(bi)
+}
+
+`RM' _aa_fit_st(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q,
+                `RS' c, `RS' approx)
+{
+	/* myarima() with Stata's arima (1.2.0): (ic, llf, aic, bic, aicc,       */
+	/* 1/minroot), ic = . if unusable                                         */
+	`RM' Z, b, phi, theta, sp, eb, V
+	string matrix cs
+	`RS' conv, sig2, bad, npar, nstar, ll, aic, bic, aicc, ic, mr, rc, sc
+	`RM' idx
+	`SS' eq, fm
+	Z     = _aa_regs(s, c)
+	sp    = (p, q, P, Q, s.m, p + P * s.m)
+	nstar = s.n - s.d - s.D * s.m
+	conv  = sig2 = bad = 0
+	b     = _aa_css(s.w, Z, sp, conv, sig2, bad)
+	ll    = aic = bic = aicc = ic = .
+	mr    = 2
+	if (approx) {
+		npar = p + q + P + Q + cols(Z) + 1
+		aic  = s.offset + nstar * log(sig2) + 2 * npar
+		ll   = -0.5 * (nstar - p - P * s.m) * (log(2 * pi()) + 1 + log(sig2))
+		_aa_expand(b, p, q, P, Q, s.m, phi, theta)
+		mr   = _aa_minroot(phi, theta)
+		if (bad) aic = .
+	}
+	else {
+		/* CSS-ML: stats::arima stops on a non-stationary AR part from CSS   */
+		if (conv) {
+			if (! _aa_archeck(p ? b[|1\p|]                 : J(1, 0, .)) |
+			    ! _aa_archeck(P ? b[|p+q+1\p+q+P|]         : J(1, 0, .))) {
+				if (s.trace) printf(" %s : Inf\n", _aa_label(p, s.d, q, P,
+				                    s.D, Q, s.m, c))
+				return((., ., ., ., ., .))
+			}
+		}
+		fm = _aa_from(s, p, q, P, Q, c, b, conv, sig2)
+		rc = _aa_ml(s, p, q, P, Q, c, fm)
+		if (! rc) {
+			eb   = st_matrix("e(b)")
+			cs   = st_matrixcolstripe("e(b)")
+			V    = st_matrix("e(V)")
+			ll   = st_numscalar("e(ll)")
+			npar = cols(eb)
+			nstar= st_numscalar("e(N)")
+			aic  = -2 * ll + 2 * npar
+			b    = _aa_inv(_aa_ebarma(s, p, q, P, Q, idx), p, q, P, Q, sc)
+			_aa_expand(b, p, q, P, Q, s.m, phi, theta)
+			mr   = _aa_minroot(phi, theta)
+			V    = rows(V) > 1 ? diagonal(V)[|1\rows(V)-1|] : J(0, 1, .)
+			if (hasmissing(V) | any(V :< 0)) aic = .
+		}
+	}
+	if (aic < .) {
+		npar = p + q + P + Q + cols(Z) + 1
+		if (! approx) npar = cols(eb)
+		bic  = aic + npar * (log(nstar) - 2)
+		aicc = aic + 2 * npar * (npar + 1) / (nstar - npar - 1)
+		ic   = s.ic == "bic" ? bic : (s.ic == "aic" ? aic : aicc)
+		if (mr < 1 / s.invroot) ic = aic = bic = aicc = .
+	}
+	if (s.trace) printf(" %s : %s\n", _aa_label(p, s.d, q, P, s.D, Q, s.m, c),
+	                    ic < . ? strofreal(ic, "%12.0g") : "Inf")
+	return((ic, ll, aic, bic, aicc, (mr < 2 ? 1 / mr : 0)))
+}
+
+/* -------------------------------------------------------------------------- */
+/*  R mode, estimation of the candidate models in Mata: stats::arima() with   */
+/*  method "CSS-ML" (or "CSS" for the approximation), as auto.arima() calls   */
+/*  it -- R's parameter transformations (partrans, transPars, Gradtrans),     */
+/*  the CSS objective (ARIMA_CSS), the exact likelihood (ARIMA_Like), optim's */
+/*  BFGS (vmmin) with its numerical gradient, parscale and optimhess, and the */
+/*  checks of forecast's myarima() and checkarima(). The likelihood is        */
+/*  computed for the differenced series (as Stata's arima) and the initial    */
+/*  state covariance (R's getQ0) by the doubling algorithm.                   */
+/* -------------------------------------------------------------------------- */
+
+struct _aa_o
+{
+	real colvector w, y0
+	`RM' Z, X0, arma, ps, Delta
+	`RS' kind, trans, ncond, na, dbg, d, D
+}
+
+`RS' _aa_dlike(real colvector u, `RM' phi, `RM' theta, `RM' Delta, `RS' ssl,
+               `RS' sml, `RS' nu)
+{
+	/* R's ARIMA_Like() with the differences in the state (kappa = 1e6) on  */
+	/* the undifferenced series u: ssq, sumlog and nu of the observations   */
+	/* with a gain below 1e4; returns 1 if Q0 fails                          */
+	`RM' T, Pn, Pnew, Pk, V, Q0, TP
+	real colvector a, anew, Z, R, M, ph
+	`RS' r, nd, rd, l, resid, gain
+	Q0 = _aa_q0(phi, theta)
+	if (! rows(Q0)) return(1)
+	r  = rows(Q0)
+	nd = cols(Delta)
+	rd = r + nd
+	T  = J(rd, rd, 0)
+	if (cols(phi)) T[|1,1\cols(phi),1|] = phi'
+	if (r > 1) T[|1,2\r-1,r|] = I(r - 1)
+	Z  = J(rd, 1, 0)
+	Z[1] = 1
+	if (nd) {
+		Z[|r+1\rd|] = Delta'
+		T[r+1, .] = Z'
+		if (nd > 1) T[|r+2,r+1\rd,rd-1|] = I(nd - 1)
+	}
+	R  = J(rd, 1, 0)
+	R[1] = 1
+	if (cols(theta)) R[|2\cols(theta)+1|] = theta'
+	V  = R * R'
+	Pn = J(rd, rd, 0)
+	Pn[|1,1\r,r|] = Q0
+	if (nd) Pn[|r+1,r+1\rd,rd|] = 1e6 * I(nd)
+	a  = J(rd, 1, 0)
+	Pk = J(rd, rd, 0)
+	ph = J(r, 1, 0)
+	if (cols(phi)) ph[|1\cols(phi)|] = phi'
+	ssl = sml = nu = 0
+	for (l = 1; l <= rows(u); l++) {
+		anew  = T * a
+		if (l == 1) Pnew = Pn
+		else {
+			/* T P T' + V by the structure of T (as R's ARIMA_Like):        */
+			/* rows (then columns) phi * first + shift, Z', shift            */
+			TP = ph * Pk[1, .] + (r > 1 ? Pk[|2,1\r,rd|] \ J(1, rd, 0) :
+			                              J(1, rd, 0))
+			if (nd) {
+				TP = TP \ (Z' * Pk)
+				if (nd > 1) TP = TP \ Pk[|r+1,1\rd-1,rd|]
+			}
+			Pnew = TP[., 1] * ph' + (r > 1 ? (TP[|1,2\rd,r|], J(rd, 1, 0)) :
+			                                 J(rd, 1, 0))
+			if (nd) {
+				Pnew = Pnew, TP * Z
+				if (nd > 1) Pnew = Pnew, TP[|1,r+1\rd,rd-1|]
+			}
+			Pnew = Pnew + V
+		}
+		resid = u[l] - Z' * anew
+		M     = Pnew * Z
+		gain  = Z' * M
+		if (gain < 1e4) {
+			nu++
+			ssl = ssl + resid * resid / gain
+			sml = sml + ln(gain)
+		}
+		a  = anew + M * (resid / gain)
+		Pk = Pnew - M * M' / gain
+	}
+	return(0)
+}
+
+`RM' _aa_partrans(`RM' raw)
+{
+	/* R's partrans(): tanh, then the Durbin-Levinson recursions             */
+	`RM' nw, work
+	`RS' p, j, k, a
+	p    = cols(raw)
+	nw   = tanh(raw)
+	work = nw
+	for (j = 2; j <= p; j++) {
+		a = nw[j]
+		for (k = 1; k < j; k++) work[k] = work[k] - a * nw[j - k]
+		for (k = 1; k < j; k++) nw[k] = work[k]
+	}
+	return(nw)
+}
+
+`RM' _aa_invpartrans(`RM' phi)
+{
+	/* R's invpartrans(): the Durbin-Levinson recursions backwards, atanh    */
+	`RM' nw, work
+	`RS' p, j, k, a
+	p    = cols(phi)
+	nw   = phi
+	work = phi
+	for (j = p; j >= 2; j--) {
+		a = nw[j]
+		for (k = 1; k < j; k++) work[k] = (nw[k] + a * nw[j - k]) / (1 - a * a)
+		for (k = 1; k < j; k++) nw[k] = work[k]
+	}
+	return(atanh(nw))
+}
+
+`RM' _aa_undopars(`RM' b, `RM' arma)
+{
+	/* R's ARIMA_undoPars() (and the AR part of ARIMA_transPars())           */
+	`RM' r
+	`RS' p, q, P
+	r = b
+	p = arma[1]; q = arma[2]; P = arma[3]
+	if (p) r[|1\p|] = _aa_partrans(b[|1\p|])
+	if (P) r[|p+q+1\p+q+P|] = _aa_partrans(b[|p+q+1\p+q+P|])
+	return(r)
+}
+
+`RM' _aa_invtrans(`RM' b, `RM' arma)
+{
+	/* R's ARIMA_Invtrans()                                                   */
+	`RM' r
+	`RS' p, q, P
+	r = b
+	p = arma[1]; q = arma[2]; P = arma[3]
+	if (p) r[|1\p|] = _aa_invpartrans(b[|1\p|])
+	if (P) r[|p+q+1\p+q+P|] = _aa_invpartrans(b[|p+q+1\p+q+P|])
+	return(r)
+}
+
+`RM' _aa_gradtrans(`RM' b, `RM' arma)
+{
+	/* R's ARIMA_Gradtrans(): numerical Jacobian of partrans (eps 1e-3)      */
+	`RM' A, w1, w2, w3
+	`RS' n, p, q, P, v, i, j
+	n = cols(b)
+	A = I(n)
+	p = arma[1]; q = arma[2]; P = arma[3]
+	if (p) {
+		w1 = b[|1\p|]
+		w2 = _aa_partrans(w1)
+		for (i = 1; i <= p; i++) {
+			w1[i] = w1[i] + 1e-3
+			w3 = _aa_partrans(w1)
+			for (j = 1; j <= p; j++) A[i,j] = (w3[j] - w2[j]) / 1e-3
+			w1[i] = w1[i] - 1e-3
+		}
+	}
+	if (P) {
+		v  = p + q
+		w1 = b[|v+1\v+P|]
+		w2 = _aa_partrans(w1)
+		for (i = 1; i <= P; i++) {
+			w1[i] = w1[i] + 1e-3
+			w3 = _aa_partrans(w1)
+			for (j = 1; j <= P; j++) A[v+i,v+j] = (w3[j] - w2[j]) / 1e-3
+			w1[i] = w1[i] - 1e-3
+		}
+	}
+	return(A)
+}
+
+void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
+{
+	/* R's ARIMA_transPars(): (transformed) AR parts, expanded polynomials   */
+	_aa_expand((trans ? _aa_undopars(b, arma) : b), arma[1], arma[2],
+	           arma[3], arma[4], arma[5], phi, theta)
+}
+
+`RM' _aa_q0(`RM' phi, `RM' theta)
+{
+	/* the stationary covariance of the state (R's getQ0): P = T P T' + V,   */
+	/* solved by doubling; J(0,0,.) if it does not converge                  */
+	`RM' T, v, P, A, inc
+	`RS' p, q, r, k, mp
+	p = cols(phi)
+	q = cols(theta)
+	r = max((p, q + 1))
+	if (r == 1) return(p ? 1 / (1 - phi[1]^2) : 1)
+	T = J(r, r, 0)
+	if (p) T[|1,1\p,1|] = phi'
+	T[|1,2\r-1,r|] = I(r - 1)
+	v = J(r, 1, 0)
+	v[1] = 1
+	if (q) v[|2\q+1|] = theta'
+	P = v * v'
+	A = T
+	for (k = 1; k <= 64; k++) {
+		inc = A * P * A'
+		P   = P + inc
+		if (hasmissing(P)) return(J(0, 0, .))
+		mp  = max(abs(P))
+		if (max(abs(inc)) <= 1e-16 * mp) return(P)
+		A   = A * A
+	}
+	return(J(0, 0, .))
+}
+
+`RS' _aa_like(real colvector y, `RM' phi, `RM' theta, `RS' ssq, `RS' sumlog,
+              `RS' nu)
+{
+	/* R's ARIMA_Like() for a stationary ARMA (d = 0): ssq, sumlog and nu    */
+	/* (observations with a gain below 1e4); returns 1 if Q0 fails. Once     */
+	/* the predicted covariance is constant (1e-14), it is not updated.      */
+	real colvector ph, v, a, anew, M, u
+	`RM' Q0, V, P, Pnew, Pold
+	`RS' n, r, p, q, l, resid, gain, steady, sc
+	Q0 = _aa_q0(phi, theta)
+	if (! rows(Q0)) return(1)
+	n  = rows(y)
+	p  = cols(phi)
+	q  = cols(theta)
+	r  = rows(Q0)
+	ph = J(r, 1, 0)
+	if (p) ph[|1\p|] = phi'
+	v  = J(r, 1, 0)
+	v[1] = 1
+	if (q) v[|2\q+1|] = theta'
+	V  = v * v'
+	a  = J(r, 1, 0)
+	P  = J(r, r, 0)
+	ssq = sumlog = nu = 0
+	steady = 0
+	Pold   = J(0, 0, .)
+	for (l = 1; l <= n; l++) {
+		anew = (r > 1 ? (a[|2\r|] \ 0) : 0) + ph * a[1]
+		if (l == 1) Pnew = Q0
+		else if (! steady) {
+			if (r > 1) {
+				u    = P[|2,1\r,1|] \ 0
+				Pnew = V + P[1,1] * (ph * ph') + ph * u' + u * ph'
+				Pnew[|1,1\r-1,r-1|] = Pnew[|1,1\r-1,r-1|] + P[|2,2\r,r|]
+			}
+			else Pnew = V + P[1,1] * (ph * ph')
+			if (rows(Pold)) {
+				sc = max(abs(Pnew))
+				if (max(abs(Pnew - Pold)) <= 1e-14 * sc) steady = 1
+			}
+			Pold = Pnew
+		}
+		resid = y[l] - anew[1]
+		M     = Pnew[., 1]
+		gain  = M[1]
+		if (gain < 1e4) {
+			nu++
+			ssq    = ssq + resid * resid / gain
+			sumlog = sumlog + ln(gain)
+		}
+		a = anew + M * (resid / gain)
+		if (! steady) P = Pnew - M * M' / gain
+	}
+	return(0)
+}
+
+`RS' _aa_css2(real colvector u, `RS' d, `RS' D, `RS' ns, `RM' phi,
+              `RM' theta, `RS' ncond, `RS' nu)
+{
+	/* R's ARIMA_CSS(), in its order of operations: u = x - xreg b (not      */
+	/* differenced), differences, then the residuals from ncond (= d + D ns  */
+	/* + p + P ns) with sequential sums                                       */
+	real colvector w, ar, e
+	`RM' nz
+	`RS' n, lp, lq, l, k, j, tmp
+	n  = rows(u)
+	lp = cols(phi)
+	lq = cols(theta)
+	w  = u
+	for (j = 1; j <= d; j++)  w[|2\n|]    = w[|2\n|]    - w[|1\n-1|]
+	for (j = 1; j <= D; j++)  w[|ns+1\n|] = w[|ns+1\n|] - w[|1\n-ns|]
+	nu = n - ncond
+	if (nu <= 0) return(.)
+	/* the zero coefficients of the expanded seasonal polynomials are       */
+	/* skipped: x - 0 y = x, so the sums are those of R                      */
+	ar = w[|ncond+1\n|]
+	for (j = 1; j <= lp; j++) {
+		if (phi[j] != 0) ar = ar - phi[j] * w[|ncond+1-j\n-j|]
+	}
+	if (lq) {
+		nz = selectindex(theta :!= 0)
+		if (! length(nz)) nz = J(1, 0, .)
+		e  = J(n, 1, 0)
+		for (l = ncond + 1; l <= n; l++) {
+			tmp = ar[l - ncond]
+			k   = min((l - ncond - 1, lq))
+			for (j = 1; j <= cols(nz); j++) {
+				if (nz[j] > k) break
+				tmp = tmp - theta[nz[j]] * e[l - nz[j]]
+			}
+			e[l] = tmp
+		}
+		ar = e[|ncond+1\n|]
+	}
+	e = runningsum(ar :* ar)
+	return(e[nu])
+}
+
+`RS' _aa_obj(struct _aa_o scalar o, `RM' sp)
+{
+	/* objective at the scaled parameters sp (optim's fminfn): armaCSS() or  */
+	/* armafn() of stats::arima                                               */
+	`RM' x, b, phi, theta
+	real colvector u
+	`RS' ssq, sumlog, nu
+	x = sp :* o.ps
+	b = (o.na ? x[|1\o.na|] : J(1, 0, .))
+	nu = 0
+	if (o.kind == 1) {
+		_aa_expand(b, o.arma[1], o.arma[2], o.arma[3], o.arma[4], o.arma[5],
+		           phi, theta)
+		ssq = _aa_css2((cols(o.X0) ? o.y0 - o.X0 * x[|o.na+1\cols(x)|]' :
+		               o.y0), o.d, o.D, o.arma[5], phi, theta, o.ncond, nu)
+		return(ssq > 0 & ssq < . ? 0.5 * ln(ssq / nu) : .)
+	}
+	if (o.kind == 3) {
+		/* armafn() of stats::arima on the undifferenced series             */
+		_aa_transpars(b, o.arma, o.trans, phi, theta)
+		ssq = sumlog = 0
+		if (_aa_dlike((cols(o.X0) ? o.y0 - o.X0 * x[|o.na+1\cols(x)|]' :
+		              o.y0), phi, theta, o.Delta, ssq, sumlog, nu))
+			return(maxdouble())
+		if (! (ssq > 0 & ssq < . & nu > 0)) return(.)
+		return(0.5 * (ln(ssq / nu) + sumlog / nu))
+	}
+	u = (cols(o.Z) ? o.w - o.Z * x[|o.na+1\cols(x)|]' : o.w)
+	_aa_transpars(b, o.arma, o.trans, phi, theta)
+	ssq = sumlog = 0
+	if (_aa_like(u, phi, theta, ssq, sumlog, nu)) return(maxdouble())
+	if (! (ssq > 0 & ssq < . & nu > 0)) return(.)
+	return(0.5 * (ln(ssq / nu) + sumlog / nu))
+}
+
+`RM' _aa_grad(struct _aa_o scalar o, `RM' sp, `RS' err)
+{
+	/* optim's fmingr(): central differences with ndeps = 1e-3               */
+	`RM' g, x
+	`RS' i, f1, f2
+	g = J(1, cols(sp), .)
+	for (i = 1; i <= cols(sp); i++) {
+		x    = sp
+		x[i] = sp[i] + 1e-3
+		f1   = _aa_obj(o, x)
+		x[i] = sp[i] - 1e-3
+		f2   = _aa_obj(o, x)
+		g[i] = (f1 - f2) / (2e-3)
+		if (g[i] >= .) {
+			err = 1
+			return(g)
+		}
+	}
+	return(g)
+}
+
+`RM' _aa_vmmin(struct _aa_o scalar o, `RM' b0, `RS' maxit, `RS' Fmin,
+               `RS' fail, `RS' err)
+{
+	/* optim(method = "BFGS"): R's vmmin() on the scaled parameters; err = 1 */
+	/* where R stops with an error (non-finite initial value or gradient)    */
+	`RM' b, g, B, X, c, t
+	`RS' n, f, funcount, gradcount, iter, ilast, count, gradproj
+	`RS' steplength, accpoint, enough, D1, D2, reltol
+	err    = 0
+	fail   = 0
+	reltol = sqrt(epsilon(1))
+	b = b0
+	n = cols(b)
+	if (maxit <= 0) {
+		Fmin = _aa_obj(o, b)
+		return(b)
+	}
+	f = _aa_obj(o, b)
+	if (f >= .) {
+		err = 1
+		return(b)
+	}
+	Fmin = f
+	funcount = gradcount = 1
+	g = _aa_grad(o, b, err)
+	if (err) return(b)
+	iter  = 1
+	ilast = gradcount
+	do {
+		if (ilast == gradcount) B = I(n)
+		X = b
+		c = g
+		t = -(g * B)
+		gradproj = t * g'
+		if (gradproj < 0) {
+			steplength = 1
+			accpoint   = 0
+			do {
+				b     = X + steplength * t
+				count = sum((10 :+ X) :== (10 :+ b))
+				if (count < n) {
+					f = _aa_obj(o, b)
+					funcount++
+					accpoint = (f < . & f <= Fmin + gradproj * steplength * 1e-4)
+					if (! accpoint) steplength = steplength * 0.2
+				}
+			} while (! (count == n | accpoint))
+			enough = (f < .) & (abs(f - Fmin) > reltol * (abs(Fmin) + reltol))
+			if (! enough) {
+				count = n
+				Fmin  = f
+			}
+			if (count < n) {
+				Fmin = f
+				g = _aa_grad(o, b, err)
+				if (err) return(b)
+				gradcount++
+				iter++
+				if (o.dbg == 1) printf("iter%4.0f value %18.15f step %g g1 %20.12e\n", iter, f, steplength, g[1])
+				t  = steplength * t
+				c  = g - c
+				D1 = t * c'
+				if (D1 > 0) {
+					X  = c * B
+					D2 = 1 + (X * c') / D1
+					B  = B + (D2 * (t' * t) - X' * t - t' * X) / D1
+				}
+				else ilast = gradcount
+			}
+			else if (ilast < gradcount) {
+				count = 0
+				ilast = gradcount
+			}
+		}
+		else {
+			count = 0
+			if (ilast == gradcount) count = n
+			else ilast = gradcount
+		}
+		if (iter >= maxit) break
+		if (gradcount - ilast > 2 * n) ilast = gradcount
+	} while (count != n | ilast != gradcount)
+	fail = (iter < maxit ? 0 : 1)
+	return(b)
+}
+
+`RM' _aa_hess(struct _aa_o scalar o, `RM' par, `RS' err)
+{
+	/* optimhess() at the (unscaled) parameters par                           */
+	`RM' H, dpar, df1, df2
+	`RS' n, i, e
+	n    = cols(par)
+	H    = J(n, n, .)
+	dpar = par :/ o.ps
+	for (i = 1; i <= n; i++) {
+		e       = 1e-3 / o.ps[i]
+		dpar[i] = dpar[i] + e
+		df1     = _aa_grad(o, dpar, err)
+		if (err) return(H)
+		dpar[i] = dpar[i] - 2 * e
+		df2     = _aa_grad(o, dpar, err)
+		if (err) return(H)
+		H[., i] = ((df1 - df2) :/ (2 * e * o.ps[i] :* o.ps))'
+		dpar[i] = dpar[i] + e
+	}
+	return((H + H') / 2)
+}
+
+`RS' _aa_varok(`RM' H, `RM' A, `RS' nused)
+{
+	/* stats::arima's var.coef = A' solve(H * n.used, A) and forecast's       */
+	/* checkarima(): 0 if solve() fails or a variance is negative            */
+	`RM' Hn, V
+	Hn = H * nused
+	if (hasmissing(Hn)) return(0)
+	if (! (1 / cond(Hn) >= epsilon(1))) return(0)
+	V = A' * lusolve(Hn, A)
+	if (hasmissing(V)) return(0)
+	return(! any(diagonal(V) :< 0))
+}
+
+`RM' _aa_rfit(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+              `RS' css, `RS' xc, `RM' coef, `RS' sig2, `RS' ok,
+              | `RS' polish, `RS' conv)
+{
+	/* polish = 1 (the selected model): for d + D > 0, ML on R's likelihood */
+	/* (the differences in the state) instead of the differenced series, so */
+	/* that R's coefficients are followed; conv: BFGS converged (R's code 0) */
+	/* stats::arima(method = "CSS-ML" or, with css, "CSS") of one model:     */
+	/* returns (loglik, value); coef (R's order: ar, ma, sar, sma, then the  */
+	/* regressors: intercept or drift, xreg), sig2 (sigma2 of arima) and ok  */
+	/* (0 where arima() fails, or checkarima() is true); xc = 1 for the      */
+	/* offset model (no drift)                                                */
+	struct _aa_o scalar o
+	`RM' Xu, Sv, Su, Ss, Svt, Zd, b0, ses, init, arma, res, coefi, A, H, phi
+	`RM' theta
+	real colvector e
+	`RS' na, nx, nused, Fmin, fail, err, ll, value, ssq, sumlog, nu, rot, sc
+	`RS' llr, s2r, i
+	if (args() < 12) polish = 0
+	conv = .
+	ok   = 0
+	err  = 0
+	sig2 = .
+	coef = J(1, 0, .)
+	na   = p + q + P + Q
+	arma = (p, q, P, Q, s.m)
+	/* regressors as in myarima(): intercept (d + D = 0) or drift (d + D =   */
+	/* 1) first, then xreg; rotated by their SVD if there are several       */
+	Xu = J(s.n, 0, .)
+	if (c & s.d + s.D == 0) Xu = J(s.n, 1, 1)
+	if (c & s.d + s.D == 1 & ! xc) Xu = (1::s.n)
+	Xu  = Xu, s.X
+	nx  = cols(Xu)
+	rot = (nx > 1)
+	if (rot) {
+		svd(Xu, Su, Ss, Svt)
+		Sv = Svt'
+		Xu = Xu * Sv
+	}
+	Zd = (nx ? _aa_diff(_aa_diff(Xu, s.m, s.D), 1, s.d) : J(rows(s.w), 0, .))
+	nused = rows(s.w)
+	/* initial values and parscale: lm(dx ~ dxreg - 1)                       */
+	b0  = J(1, 0, .)
+	ses = J(1, 0, .)
+	if (nx) {
+		if (nused <= nx) return((., .))
+		b0  = qrsolve(Zd, s.w)'
+		e   = s.w - Zd * b0'
+		ses = sqrt(diagonal(quadcross(e, e) / (nused - nx) *
+		                    invsym(quadcross(Zd, Zd))))'
+		if (hasmissing(ses) | any(ses :<= 0)) return((., .))
+	}
+	o.w     = s.w
+	o.Z     = Zd
+	o.y0    = s.y
+	o.X0    = Xu
+	o.d     = s.d
+	o.D     = s.D
+	o.dbg   = 0
+	o.arma  = arma
+	o.na    = na
+	o.ps    = (J(1, na, 1), 10 * ses)
+	o.ncond = s.d + s.D * s.m + p + P * s.m
+	init    = (J(1, na, 0), b0)
+	/* CSS                                                                    */
+	o.kind  = 1
+	o.trans = 0
+	if (cols(init)) {
+		res = _aa_vmmin(o, init :/ o.ps, s.iter, Fmin, fail, err) :* o.ps
+		if (err) return((., .))
+	}
+	else {
+		res  = init
+		Fmin = _aa_obj(o, init)
+		fail = 0
+	}
+	if (css) {
+		/* method "CSS": the CSS estimates and the hessian of armaCSS        */
+		if (cols(res)) {
+			H = _aa_hess(o, res, err)
+			if (err) return((., .))
+			if (! _aa_varok(H, I(cols(res)), nused)) return((., .))
+		}
+		value = Fmin
+		coef  = res
+		_aa_expand((na ? coef[|1\na|] : J(1, 0, .)), p, q, P, Q, s.m,
+		           phi, theta)
+		nu    = 0
+		ssq   = _aa_css2((nx ? s.y - Xu * coef[|na+1\na+nx|]' : s.y), s.d,
+		                 s.D, s.m, phi, theta, o.ncond, nu)
+		sig2  = ssq / nu
+	}
+	else {
+		if (! fail) init = res
+		if (p) if (! _aa_archeck(init[|1\p|]))             return((., .))
+		if (P) if (! _aa_archeck(init[|p+q+1\p+q+P|]))     return((., .))
+		/* ML with transform.pars = TRUE                                     */
+		init = _aa_invtrans(init, arma)
+		if (q) init[|p+1\p+q|] = _aa_mainvert(init[|p+1\p+q|], sc)
+		if (Q) init[|p+q+P+1\na|] = _aa_mainvert(init[|p+q+P+1\na|], sc)
+		o.kind  = 2
+		o.trans = 1
+		o.ncond = 0
+		if (polish & s.d + s.D > 0) {
+			/* the selected model: ML on R's likelihood (the differences in */
+			/* the state, kappa = 1e6) from the CSS estimates, as            */
+			/* stats::arima, so that R's path and coefficients are followed  */
+			o.Delta = 1
+			for (i = 1; i <= s.d; i++) o.Delta = polymult(o.Delta, (1, -1))
+			for (i = 1; i <= s.D; i++) o.Delta = polymult(o.Delta,
+			                                     (1, J(1, s.m - 1, 0), -1))
+			o.Delta = -o.Delta[|2\cols(o.Delta)|]
+			o.kind  = 3
+		}
+		if (cols(init)) {
+			res = _aa_vmmin(o, init :/ o.ps, s.iter, Fmin, fail, err) :* o.ps
+			if (err) return((., .))
+		}
+		else {
+			res  = init
+			Fmin = _aa_obj(o, init)
+			fail = 0
+			if (Fmin >= .) return((., .))
+		}
+		conv = ! fail
+		coefi = res
+		if (q) coefi[|p+1\p+q|] = _aa_mainvert(res[|p+1\p+q|], sc)
+		if (Q) coefi[|p+q+P+1\na|] = _aa_mainvert(res[|p+q+P+1\na|], sc)
+		if (coefi != res) {
+			res  = coefi
+			Fmin = _aa_obj(o, res :/ o.ps)
+		}
+		if (cols(res)) {
+			H = _aa_hess(o, res, err)
+			if (err) return((., .))
+			A = _aa_gradtrans(res, arma)
+			if (! _aa_varok(H, A, nused)) return((., .))
+		}
+		value = Fmin
+		coef  = _aa_undopars(res, arma)
+		/* sigma2 = ssq / n.used at the final estimates                      */
+		_aa_transpars((na ? coef[|1\na|] : J(1, 0, .)), arma, 0, phi, theta)
+		ssq = sumlog = nu = 0
+		if (_aa_like((nx ? s.w - Zd * coef[|na+1\na+nx|]' : s.w), phi,
+		             theta, ssq, sumlog, nu))              return((., .))
+		sig2 = ssq / nused
+	}
+	if (rot) coef[|na+1\na+nx|] = (Sv * coef[|na+1\na+nx|]')'
+	ll = -0.5 * (2 * nused * value + nused + nused * ln(2 * pi()))
+	if (! css & s.d + s.D > 0 & o.kind != 3) {
+		/* R's likelihood: the differences in the state with kappa = 1e6    */
+		/* (stats::arima), at the estimates                                  */
+		if (_aa_rsig2(s, p, q, P, Q, c - xc * c * (s.d + s.D == 1), coef, 0,
+		              A, llr, s2r) < . & llr < .) {
+			ll   = llr
+			sig2 = s2r
+		}
+	}
+	ok = 1
+	return((ll, value))
+}
+
+`RS' _aa_obj_test(real colvector y, `RM' Xd, `RS' m, `RS' d, `RS' D,
+                   `RM' ord, `RS' kind, `RS' trans, `RM' x)
+{
+	/* test entry point: the CSS (kind 1) or ML (kind 2) objective at the    */
+	/* unscaled parameters x, with the (undifferenced) regressors Xd         */
+	struct _aa_o scalar o
+	o.w     = _aa_diff(_aa_diff(y, m, D), 1, d)
+	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) : J(rows(o.w), 0, .))
+	o.y0    = y
+	o.X0    = Xd
+	o.d     = d
+	o.D     = D
+	o.dbg   = 0
+	o.arma  = (ord, m)
+	o.na    = sum(ord)
+	o.ps    = J(1, cols(x), 1)
+	o.ncond = (kind == 1 ? d + D * m + ord[1] + ord[3] * m : 0)
+	o.kind  = kind
+	o.trans = trans
+	return(_aa_obj(o, x))
+}
+
+`RM' _aa_vmmin_test(real colvector y, `RM' Xd, `RS' m, `RS' d, `RS' D,
+                    `RM' ord, `RS' kind, `RS' trans, `RM' x0, `RM' ps,
+                    `RS' Fmin, `RS' fail, `RS' err)
+{
+	/* test entry point: vmmin from x0 (unscaled) with parscale ps            */
+	struct _aa_o scalar o
+	o.w     = _aa_diff(_aa_diff(y, m, D), 1, d)
+	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) : J(rows(o.w), 0, .))
+	o.y0    = y
+	o.X0    = Xd
+	o.d     = d
+	o.D     = D
+	o.arma  = (ord, m)
+	o.na    = sum(ord)
+	o.ps    = ps
+	o.ncond = (kind == 1 ? d + D * m + ord[1] + ord[3] * m : 0)
+	o.kind  = kind
+	o.trans = trans
+	o.dbg   = 1
+	return(_aa_vmmin(o, x0 :/ ps, 100, Fmin, fail, err) :* ps)
+}
+
+`RS' _aa_rsig2(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q,
+                `RS' c, `RM' coef, `RS' h, `RM' fvar, `RS' llr, `RS' s2r)
+{
+	/* also llr: the log likelihood of stats::arima (ARIMA_Like with the    */
+	/* differences in the state, observations with a gain below 1e4), and   */
+	/* s2r: its sigma2 (ssq / n.used)                                        */
+	/* also fvar: the forecast variances / sigma2 of R's KalmanForecast()    */
+	/* for h steps from the final state of the filter (forecast.Arima)       */
+	/* sigma2 of forecast's myarima(): sum of the squared standardized       */
+	/* residuals of stats::arima (ARIMA_Like on the undifferenced series,    */
+	/* the differences in the state with kappa = 1e6, so the first d + D m   */
+	/* residuals are included) / (nstar - npar + 1)                          */
+	`RM' phi, theta, Xu, Delta, T, Pn, Pnew, Pk, V, Q0
+	real colvector y, a, anew, Z, R, M
+	`RS' na, nx, r, nd, rd, l, resid, gain, ssq, npar, nstar, i, ssl, sml, nu
+	na = p + q + P + Q
+	llr = s2r = .
+	Xu = J(s.n, 0, .)
+	if (c & s.d + s.D == 0) Xu = J(s.n, 1, 1)
+	if (c & s.d + s.D == 1) Xu = (1::s.n)
+	Xu = Xu, s.X
+	nx = cols(Xu)
+	y  = (nx ? s.y - Xu * coef[|na+1\na+nx|]' : s.y)
+	_aa_expand((na ? coef[|1\na|] : J(1, 0, .)), p, q, P, Q, s.m, phi, theta)
+	Q0 = _aa_q0(phi, theta)
+	if (! rows(Q0)) {
+		fvar = J(1, h, .)
+		return(.)
+	}
+	r  = rows(Q0)
+	Delta = 1
+	for (i = 1; i <= s.d; i++) Delta = polymult(Delta, (1, -1))
+	for (i = 1; i <= s.D; i++) Delta = polymult(Delta, (1, J(1, s.m - 1, 0), -1))
+	Delta = (cols(Delta) > 1 ? -Delta[|2\cols(Delta)|] : J(1, 0, .))
+	nd = cols(Delta)
+	rd = r + nd
+	T  = J(rd, rd, 0)
+	if (cols(phi)) T[|1,1\cols(phi),1|] = phi'
+	if (r > 1) T[|1,2\r-1,r|] = I(r - 1)
+	Z  = J(rd, 1, 0)
+	Z[1] = 1
+	if (nd) {
+		Z[|r+1\rd|] = Delta'
+		T[r+1, .] = Z'
+		if (nd > 1) T[|r+2,r+1\rd,rd-1|] = I(nd - 1)
+	}
+	R  = J(rd, 1, 0)
+	R[1] = 1
+	if (cols(theta)) R[|2\cols(theta)+1|] = theta'
+	V  = R * R'
+	Pn = J(rd, rd, 0)
+	Pn[|1,1\r,r|] = Q0
+	if (nd) Pn[|r+1,r+1\rd,rd|] = 1e6 * I(nd)
+	a   = J(rd, 1, 0)
+	Pk  = J(rd, rd, 0)
+	ssq = ssl = sml = nu = 0
+	for (l = 1; l <= s.n; l++) {
+		anew  = T * a
+		Pnew  = (l == 1 ? Pn : T * Pk * T' + V)
+		resid = y[l] - Z' * anew
+		M     = Pnew * Z
+		gain  = Z' * M
+		ssq   = ssq + resid * resid / gain
+		if (gain < 1e4) {
+			nu++
+			ssl = ssl + resid * resid / gain
+			sml = sml + ln(gain)
+		}
+		a     = anew + M * (resid / gain)
+		Pk    = Pnew - M * M' / gain
+	}
+	fvar = J(1, h, .)
+	for (l = 1; l <= h; l++) {
+		a  = T * a
+		Pk = T * Pk * T' + V
+		fvar[l] = Z' * Pk * Z
+	}
+	npar  = na + nx + 1
+	nstar = s.n - s.d - s.D * s.m
+	if (nu > 0 & ssl > 0) {
+		llr = -0.5 * (nstar * (ln(ssl / nu) + sml / nu) + nstar +
+		              nstar * ln(2 * pi()))
+		s2r = ssl / nstar
+	}
+	return(ssq / (nstar - npar + 1))
+}
+
+`RM' _aa_ebcoef(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q,
+                `RS' c)
+{
+	/* the estimates in e(b) in R's order: ar, ma, sar, sma, then the       */
+	/* intercept or drift (the constant of the differenced series divided   */
+	/* by the differenced drift) and the regressors                          */
+	`RM' b, eb, idx, Z, xr
+	string matrix cs
+	`RS' i, cons
+	b  = _aa_ebarma(s, p, q, P, Q, idx)
+	eb = st_matrix("e(b)")
+	cs = st_matrixcolstripe("e(b)")
+	xr = J(1, 0, .)
+	cons = 0
+	for (i = 1; i <= cols(eb); i++) {
+		/* an ARMA term: equation ARMA or ARMA# and name L#.ar or L#.ma (the */
+		/* equation of the regressors is named after depvar, e.g. ARMA)      */
+		if (regexm(cs[i,1], "^ARMA[0-9]*$") &
+		    regexm(cs[i,2], "^L[0-9]*\.(ar|ma)$"))              continue
+		if (cs[i,1] == "sigma" | cs[i,1] == "/sigma")          continue
+		if (cs[i,2] == "_cons") cons = eb[i]
+		else                    xr   = xr, eb[i]
+	}
+	if (c) {
+		Z    = _aa_regs(s, 1)
+		cons = cons / Z[1,1]
+		b    = b, cons
+	}
+	return((b, xr))
+}
+
+`RM' _aa_rfit_test(real colvector y, `RM' X, `RS' m, `RS' d, `RS' D,
+                   `RM' ord, `RS' c, `RS' css, `RM' coef, `RS' sig2, `RS' ok)
+{
+	/* test entry point: stats::arima() of ARIMA(p,d,q)(P,D,Q)[m] in Mata,   */
+	/* ord = (p, q, P, Q); returns (loglik, value), coef, sig2 and ok        */
+	struct _aa_r scalar s
+	s.y = y
+	s.n = rows(y)
+	s.m = m
+	s.d = d
+	s.D = D
+	s.X = X
+	s.w = _aa_diff(_aa_diff(y, m, D), 1, d)
+	s.Z = (cols(X) ? _aa_diff(_aa_diff(X, m, D), 1, d) : J(rows(s.w), 0, .))
+	s.iter    = 100
+	s.invroot = 1 / 1.01
+	s.engine  = 0
+	return(_aa_rfit(s, ord[1], ord[2], ord[3], ord[4], c, css, 0, coef, sig2,
+	                ok))
+}
+
+`RM' _aa_fit(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+             `RS' approx)
+{
+	/* myarima() with the Mata estimation: (ic, llf, aic, bic, aicc,         */
+	/* 1/minroot), ic = . if unusable; option stataml or arima options:      */
+	/* Stata's arima (_aa_fit_st)                                             */
+	`RM' r, coef, phi, theta
+	`RS' ok, sig2, npar, nstar, ll, aic, bic, aicc, ic, mr, na
+	if (s.engine) return(_aa_fit_st(s, p, q, P, Q, c, approx))
+	ok   = sig2 = 0
+	r    = _aa_rfit(s, p, q, P, Q, c, approx, 0, coef, sig2, ok)
+	ll   = aic = bic = aicc = ic = .
+	mr   = 2
+	if (ok) {
+		na    = p + q + P + Q
+		npar  = cols(coef) + 1
+		nstar = s.n - s.d - s.D * s.m
+		ll    = r[1]
+		aic   = (approx ? s.offset + nstar * ln(sig2) + 2 * npar
+		                : -2 * ll + 2 * npar)
+		_aa_expand((na ? coef[|1\na|] : J(1, 0, .)), p, q, P, Q, s.m, phi,
+		           theta)
+		mr    = _aa_minroot(phi, theta)
+		if (aic < .) {
+			bic  = aic + npar * (ln(nstar) - 2)
+			aicc = aic + 2 * npar * (npar + 1) / (nstar - npar - 1)
+			ic   = s.ic == "bic" ? bic : (s.ic == "aic" ? aic : aicc)
+			if (mr < 1 / s.invroot) ic = aic = bic = aicc = .
+		}
+	}
+	if (s.trace) printf(" %s : %s\n", _aa_label(p, s.d, q, P, s.D, Q, s.m, c),
+	                    ic < . ? strofreal(ic, "%12.0g") : "Inf")
+	return((ic, ll, aic, bic, aicc, (mr < 2 ? 1 / mr : 0)))
+}
+
+`RS' _aa_newmodel(`RM' R, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c)
+{
+	`RS' i
+	for (i = 1; i <= rows(R); i++) if (R[i,1..5] == (p, q, P, Q, c)) return(0)
+	return(1)
+}
+
+void _aa_record(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c,
+                `RM' f, `RS' approx)
+{
+	s.R = s.R \ (p, q, P, Q, c, f, approx)
+}
+
+void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
+                  `SS' iw, `SS' o_arima, `SS' ic, `RM' opt, `RM' L,
+                  `SS' Tname, `SS' Mname, `SS' Lname)
+{
+	/*
+		opt: m, f_s, f_i, f_sw, trace, approx (-1 auto), maxorder, d, D,
+		     start p, q, P, Q (missing: R's defaults), stataml, forecast h
+		L:   max.p, max.q, max.P, max.Q, invroot, ., nmodels, iterations
+	*/
+	struct _aa_r scalar s
+	`RM' X, T, f, best, mv, b, ord, MS, R, cursor
+	`RS' pass, ap
+	string colvector tn
+	`SS' lab
+	real colvector xx, dx, x
+	`RS' bc, n, m, D, d, st, dodiff, maxp, maxq, maxP, maxQ, sp, sq, sP, sQ, p, q,
+	     P, Q, c, k, startk, i, j, nmodels, rc, K, bi, fsig, fok, fconv, fll,
+	     fs2, nocons
+	`RM' fcoef, fv, fr
+	s.y     = st_data(., ydata, touse)
+	s.X     = indv != "" ? st_data(., xdata, touse) : J(rows(s.y), 0, .)
+	s.depv  = depv
+	s.indv  = indv
+	s.touse = touse
+	s.iw    = iw
+	/* noconstant: R's allowmean = FALSE and allowdrift = FALSE (all models */
+	/* without a constant); it is not passed on to arima                    */
+	nocons    = _aa_hasnocons(o_arima)
+	s.o_arima = _aa_droparma(_aa_dropnocons(o_arima))
+	s.ic    = ic
+	/* the estimation of the candidates: Mata (0) or Stata's arima (1, with */
+	/* option stataml or arima options)                                       */
+	s.engine = (s.o_arima != "" | (cols(opt) >= 14 ? opt[14] == 1 : 0))
+	s.trace = opt[5]
+	s.iter  = L[8]
+	s.invroot = L[5]
+	s.R     = J(0, 12, .)
+	n = s.n = rows(s.y)
+	m = opt[2] ? opt[1] : 1
+	if (m < 1) m = 1
+	m = round(m)
+	if (_aa_isconst(s.y)) {
+		errprintf("the series is constant; no ARIMA model to select\n")
+		exit(459)
+	}
+	maxp = min((L[1], floor(n / 3)))
+	maxq = min((L[2], floor(n / 3)))
+	maxP = min((L[3], floor(n / 3 / m)))
+	maxQ = min((L[4], floor(n / 3 / m)))
+	if (n <= 3) s.ic = "aic"
+	/* xx: residuals of the regression on xreg                                */
+	X = s.X
+	if (cols(X)) X = select(X, colsum(X :!= X[1,]) :> 0)
+	xx = s.y
+	if (cols(X)) xx = s.y - (J(n, 1, 1), X) * qrsolve((J(n, 1, 1), X), s.y)
+	/* seasonal differences: nsdiffs(xx, test = "seas")                       */
+	T  = J(0, 6, .)
+	tn = J(0, 2, "")
+	D  = opt[9]
+	d  = opt[8]
+	if (! opt[3]) d = D = 0
+	if (m == 1) {
+		D = 0
+		maxP = maxQ = 0
+	}
+	else if (D >= . & n <= 2 * m) D = 0
+	else if (D >= .) {
+		D = 0
+		if (! _aa_isconst(xx) & m < n) {
+			st = _aa_seas(xx, m)
+			dodiff = st > 0.64
+			T  = T \ (dodiff, ., st, ., 0.64, .)
+			tn = tn \ (depv, "SEAS")
+			if (dodiff) D = 1
+		}
+		if (D & cols(X)) {
+			if (any(colsum(_aa_diff(X, m, D) :!= _aa_diff(X, m, D)[1,]) :== 0))
+				D--
+		}
+	}
+	dx = D ? _aa_diff(xx, m, D) : xx
+	/* differences: ndiffs(dx, test = "kpss")                                 */
+	if (d >= .) {
+		x = dx
+		d = 0
+		lab = (D ? "S" + (m != 1 ? strofreal(m) : "") + "." : "") + depv
+		if (! _aa_isconst(x)) {
+			st = _aa_kpss(x)
+			dodiff = _aa_kpss_p(st) < 0.05
+			T  = T \ (dodiff, trunc(3 * sqrt(rows(x)) / 13), st, 0.739, 0.463,
+			          0.347)
+			tn = tn \ (lab, "KPSS")
+			while (dodiff & d < 2) {
+				d++
+				x = _aa_diff(x, 1, 1)
+				if (_aa_isconst(x)) break
+				st = _aa_kpss(x)
+				dodiff = _aa_kpss_p(st) < 0.05
+				T  = T \ (dodiff, trunc(3 * sqrt(rows(x)) / 13), st, 0.739,
+				          0.463, 0.347)
+				tn = tn \ ((d == 1 ? "D." : "D" + strofreal(d) + ".") + lab,
+				           "KPSS")
+			}
+		}
+		if (d & cols(X)) {
+			if (any(colsum(_aa_diff(_aa_diff(X, m, D), 1, d) :!=
+			               _aa_diff(_aa_diff(X, m, D), 1, d)[1,]) :== 0)) d--
+		}
+	}
+	if (d) dx = _aa_diff(dx, 1, d)
+	if (! rows(dx)) {
+		errprintf("not enough data to proceed\n")
+		exit(2001)
+	}
+	if (_aa_isconst(dx)) {
+		errprintf("the differenced series is constant; R fits ARIMA(0,%g,0)" +
+		          " without a search\n", d)
+		exit(459)
+	}
+	if (m > 1) {
+		if (maxP > 0) maxp = min((maxp, m - 1))
+		if (maxQ > 0) maxq = min((maxq, m - 1))
+	}
+	s.m = m
+	s.d = d
+	s.D = D
+	s.w = _aa_diff(_aa_diff(s.y, m, D), 1, d)
+	s.Z = cols(s.X) ? _aa_diff(_aa_diff(s.X, m, D), 1, d) : J(rows(s.w), 0, .)
+	/* approximation and its offset                                           */
+	s.approx = opt[6] < . & opt[6] >= 0 ? opt[6] : (n > 150 | m > 12)
+	s.offset = 0
+	if (s.approx) {
+		if (! s.engine) {
+			/* arima(x, order = c(0, d, 0), seasonal = c(0, D, 0), xreg)      */
+			fok = fsig = 0
+			f   = _aa_rfit(s, 0, 0, 0, 0, d + D == 0, 0, 1, fcoef, fsig, fok)
+			if (fok) s.offset = -2 * f[1] - n * log(fsig)
+		}
+		else {
+			rc = _aa_run(_aa_cmd(s, 0, 0, 0, 0, d + D == 0), 1)
+			if (! rc) s.offset = -2 * st_numscalar("e(ll)") - n *
+			                     log(st_numscalar("e(sigma)")^2)
+		}
+	}
+	s.ad = (d + D) == 1 & ! nocons
+	s.am = (d + D) == 0 & ! nocons
+	c    = s.ad | s.am
+	nmodels = L[7] < . ? L[7] : 94
+	if (s.trace) printf("\n Fitting models%s:\n\n", s.approx ?
+	                    " using approximations to speed things up" : "")
+	if (! opt[4]) {
+		/* search.arima(): all models with p + q + P + Q <= max.order        */
+		bi = .
+		for (p = 0; p <= maxp; p++) for (q = 0; q <= maxq; q++)
+		for (P = 0; P <= maxP; P++) for (Q = 0; Q <= maxQ; Q++)
+		for (K = 0; K <= c; K++) {
+			if (p + q + P + Q > opt[7]) continue
+			f = _aa_fit(s, p, q, P, Q, K, s.approx)
+			_aa_record(s, p, q, P, Q, K, f, s.approx)
+			if (f[1] < bi) {
+				bi   = f[1]
+				best = (p, q, P, Q, K)
+			}
+		}
+		if (bi >= .) {
+			if (s.o_arima != "") _aa_report_rc(s.errors)
+			errprintf("no ARIMA model able to be estimated\n")
+			exit(430)
+		}
+		if (s.approx) {
+			if (s.trace) printf("\n Now re-fitting the best model without " +
+			                    "approximations...\n\n")
+			f = _aa_fit(s, best[1], best[2], best[3], best[4], best[5], 0)
+			_aa_record(s, best[1], best[2], best[3], best[4], best[5], f, 0)
+			if (f[1] >= .) {
+				bi = .
+				for (p = 0; p <= maxp; p++) for (q = 0; q <= maxq; q++)
+				for (P = 0; P <= maxP; P++) for (Q = 0; Q <= maxQ; Q++)
+				for (K = 0; K <= c; K++) {
+					if (p + q + P + Q > opt[7]) continue
+					f = _aa_fit(s, p, q, P, Q, K, 0)
+					_aa_record(s, p, q, P, Q, K, f, 0)
+					if (f[1] < bi) {
+						bi   = f[1]
+						best = (p, q, P, Q, K)
+					}
+				}
+			}
+		}
+	}
+	else {
+		/* stepwise search                                                    */
+		sp = opt[10] < . ? opt[10] : 2
+		sq = opt[11] < . ? opt[11] : 2
+		sP = opt[12] < . ? opt[12] : 1
+		sQ = opt[13] < . ? opt[13] : 1
+		if (n < 10) {
+			sp = min((sp, 1))
+			sq = min((sq, 1))
+			sP = sQ = 0
+		}
+		p = sp = min((sp, maxp))
+		q = sq = min((sq, maxq))
+		P = sP = min((sP, maxP))
+		Q = sQ = min((sQ, maxQ))
+		/* if native options reject every exact refit of the CSS search, the  */
+		/* search is repeated without the approximation, as search.arima()  */
+		for (pass = 1; pass <= 2; pass++) {
+			ap = pass == 1 ? s.approx : 0
+			c  = s.ad | s.am
+			p  = sp; q = sq; P = sP; Q = sQ
+			if (pass == 2 & s.trace) printf("\n Repeating the search without " +
+			                               "approximations...\n\n")
+			R = J(0, 6, .)
+			f = _aa_fit(s, p, q, P, Q, c, ap)
+			_aa_record(s, p, q, P, Q, c, f, ap)
+			R = R \ (p, q, P, Q, c, f[1])
+			bi = f[1]
+			bc = c
+			f = _aa_fit(s, 0, 0, 0, 0, c, ap)
+			_aa_record(s, 0, 0, 0, 0, c, f, ap)
+			R = R \ (0, 0, 0, 0, c, f[1])
+			if (f[1] < bi) {
+				bi = f[1]
+				p = q = P = Q = 0
+			}
+			if (maxp > 0 | maxP > 0) {
+				f = _aa_fit(s, maxp > 0, 0, (m > 1) & (maxP > 0), 0, c, ap)
+				_aa_record(s, maxp > 0, 0, (m > 1) & (maxP > 0), 0, c, f, ap)
+				R = R \ (maxp > 0, 0, (m > 1) & (maxP > 0), 0, c, f[1])
+				if (f[1] < bi) {
+					bi = f[1]
+					p  = maxp > 0
+					P  = (m > 1) & (maxP > 0)
+					q  = Q = 0
+				}
+			}
+			if (maxq > 0 | maxQ > 0) {
+				f = _aa_fit(s, 0, maxq > 0, 0, (m > 1) & (maxQ > 0), c, ap)
+				_aa_record(s, 0, maxq > 0, 0, (m > 1) & (maxQ > 0), c, f, ap)
+				R = R \ (0, maxq > 0, 0, (m > 1) & (maxQ > 0), c, f[1])
+				if (f[1] < bi) {
+					bi = f[1]
+					p  = P = 0
+					Q  = (m > 1) & (maxQ > 0)
+					q  = maxq > 0
+				}
+			}
+			if (c) {
+				f = _aa_fit(s, 0, 0, 0, 0, 0, ap)
+				_aa_record(s, 0, 0, 0, 0, 0, f, ap)
+				R = R \ (0, 0, 0, 0, 0, f[1])
+				if (f[1] < bi) {
+					bi = f[1]
+					p = q = P = Q = 0          /* as R: c unchanged */
+					bc = 0
+				}
+			}
+			k  = rows(R)
+			cursor = (0,0,0,0,-1)
+			while (bi >= . & s.errors.rejected == 1 & s.o_arima != "" & k < nmodels) {
+				b = _aa_nextseed(cursor, (maxp,maxq,maxP,maxQ,c), R[,1..5])
+				if (! rows(b)) break
+				f = _aa_fit(s, b[1], b[2], b[3], b[4], b[5], ap)
+				_aa_record(s, b[1], b[2], b[3], b[4], b[5], f, ap)
+				R = R \ (b, f[1])
+				k++
+				bi = f[1]
+				if (bi < .) {
+					p = b[1]; q = b[2]; P = b[3]; Q = b[4]; c = bc = b[5]
+				}
+			}
+			/* neighbors in the order of auto.arima(): P, Q, p, q, constant      */
+			mv = ( 0, 0,-1, 0\ 0, 0, 0,-1\ 0, 0, 1, 0\ 0, 0, 0, 1\
+			       0, 0,-1,-1\ 0, 0,-1, 1\ 0, 0, 1,-1\ 0, 0, 1, 1\
+			      -1, 0, 0, 0\ 0,-1, 0, 0\ 1, 0, 0, 0\ 0, 1, 0, 0\
+			      -1,-1, 0, 0\-1, 1, 0, 0\ 1,-1, 0, 0\ 1, 1, 0, 0)
+			startk = 0
+			while (startk < k & k < nmodels) {
+				startk = k
+				for (j = 1; j <= rows(mv) + 1; j++) {
+					if (j <= rows(mv)) {
+						b = (p, q, P, Q) + mv[j,]
+						if (any(b :< 0) | b[1] > maxp | b[2] > maxq |
+						    b[3] > maxP | b[4] > maxQ)               continue
+						K = c
+					}
+					else {
+						if (! (s.ad | s.am))                          continue
+						b = (p, q, P, Q)
+						K = ! c
+					}
+					if (! _aa_newmodel(R, b[1], b[2], b[3], b[4], K)) continue
+					k++
+					if (k > nmodels) break
+					f = _aa_fit(s, b[1], b[2], b[3], b[4], K, ap)
+					_aa_record(s, b[1], b[2], b[3], b[4], K, f, ap)
+					R = R \ (b, K, f[1])
+					if (f[1] < bi) {
+						bi = f[1]
+						p  = b[1]; q = b[2]; P = b[3]; Q = b[4]; c = K; bc = K
+						break
+					}
+				}
+			}
+			if (k > nmodels) printf("{txt}note: the stepwise search was stopped " +
+			                        "at the model limit of %g\n", nmodels)
+			best = (p, q, P, Q, bc)
+			if (ap) {
+				if (s.trace) printf("\n Now re-fitting the best model(s) without" +
+				                    " approximations...\n\n")
+				ord = order((R[,6], (1::rows(R))), (1, 2))
+				bi  = .
+				for (i = 1; i <= rows(ord); i++) {
+					b = R[ord[i],]
+					f = _aa_fit(s, b[1], b[2], b[3], b[4], b[5], 0)
+					_aa_record(s, b[1], b[2], b[3], b[4], b[5], f, 0)
+					if (f[1] < .) {
+						bi   = f[1]
+						best = b[1..5]
+						break
+					}
+				}
+			}
+			if (bi < . | ! ap | s.errors.rejected != 1 | s.o_arima == "") break
+		}
+	}
+	if (bi >= .) {
+		if (s.o_arima != "") _aa_report_rc(s.errors)
+		errprintf("no suitable ARIMA model found\n")
+		exit(430)
+	}
+	/* final estimation: Stata's arima from the Mata estimates; with        */
+	/* stataml (or if that fails) from the CSS and default starting values  */
+	rc = 430
+	if (! s.engine) {
+		fok = fsig = 0
+		fr = _aa_rfit(s, best[1], best[2], best[3], best[4], best[5], 0, 0,
+		              fcoef, fsig, fok, 1, fconv)
+		if (fok) {
+			/* the estimates of the Mata (R) estimation, evaluated by arima  */
+			/* without iterations; e(converged) as the BFGS of R            */
+			k      = s.iter
+			s.iter = 0
+			rc = _aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4],
+			     best[5], _aa_from(s, best[1], best[2], best[3], best[4],
+			     best[5], fcoef, 1, fsig)), s.trace < 2)
+			s.iter = k
+			if (rc == 1) exit(error(1))              /* the break key */
+			if (! rc) rc = _stata("_arimaauto_post " +
+			                      strofreal(fconv < . ? fconv : 1), 1)
+		}
+	}
+	if (rc) {
+		f  = (best[1], best[2], best[3], best[4], s.m, best[1] + best[3] * s.m)
+		b  = _aa_css(s.w, _aa_regs(s, best[5]), f, i, j, k)
+		if ((rc = _aa_ml(s, best[1], best[2], best[3], best[4], best[5],
+		                 _aa_from(s, best[1], best[2], best[3], best[4],
+		                          best[5], b, i, j))))       exit(error(rc))
+	}
+	/* report the invertible MA polynomials, as stats::arima does             */
+	b  = _aa_ebarma(s, best[1], best[2], best[3], best[4], mv)
+	f  = _aa_inv(b, best[1], best[2], best[3], best[4], j)
+	if (f != b) {
+		X  = st_matrix("e(b)")
+		for (i = 1; i <= cols(mv); i++) if (mv[i] < .) X[mv[i]] = f[i]
+		X[cols(X)] = X[cols(X)] * j
+		ord = st_matrix("e(b)")
+		lab = st_tempname()
+		st_matrix(lab, X)
+		if (_aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4], best[5],
+		                    lab), s.trace < 2)) {
+			st_matrix(lab, ord)
+			if ((rc = _aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4],
+			                  best[5], lab), s.trace < 2)))    exit(error(rc))
+		}
+	}
+	/* R's sigma2 and KalmanForecast variances of the posted e(b) (after a  */
+	/* fallback or an MA inversion too), for forecast()                      */
+	fcoef = _aa_ebcoef(s, best[1], best[2], best[3], best[4], best[5])
+	fll   = fs2 = .
+	st_local("rsig2", strofreal(_aa_rsig2(s, best[1], best[2], best[3],
+	         best[4], best[5], fcoef, opt[15], fv, fll, fs2), "%21.0g"))
+	st_local("rfvar", (cols(fv) ? invtokens(strofreal(fv, "%21.0g")) : ""))
+	/* the selected row of r(models): the scores of the posted e(b) (R's     */
+	/* likelihood), whichever path posted it (Mata, fallback, MA inversion)  */
+	if (fll < .) {
+		k = cols(fcoef) + 1
+		f = (., fll, -2 * fll + 2 * k, ., .)
+		f[4] = f[3] + k * (ln(n - d - D * m) - 2)
+		f[5] = f[3] + 2 * k * (k + 1) / (n - d - D * m - k - 1)
+		f[1] = (s.ic == "bic" ? f[4] : (s.ic == "aic" ? f[3] : f[5]))
+		bi = selectindex(s.R[,1] :== best[1] :& s.R[,2] :== best[2] :&
+		                 s.R[,3] :== best[3] :& s.R[,4] :== best[4] :&
+		                 s.R[,5] :== best[5] :& s.R[,12] :== 0 :&
+		                 s.R[,6] :< .)
+		if (length(bi)) s.R[bi[rows(bi)], 6..10] = f
+	}
+	if (s.trace) printf("\n Best model: %s\n\n", _aa_label(best[1], d, best[2],
+	                    best[3], D, best[4], m, best[5]))
+	/* results                                                                */
+	R  = s.R
+	MS = R[,1], J(rows(R), 1, d), R[,2], R[,3], J(rows(R), 1, D), R[,4],
+	     J(rows(R), 1, m), R[,5], R[,11], R[,7], R[,8], R[,9], R[,10]
+	st_matrix(Mname, (MS[,(1,3,4,6,8,10..13)], R[,12]))
+	st_matrixrowstripe(Mname, (J(rows(R), 1, ""), ("Model" :+
+	                   strofreal(1::rows(R)))))
+	st_matrixcolstripe(Mname, (J(10, 1, ""), ("AR", "MA", "MAR", "MMA",
+	                   "const", "LLF", "AIC", "SIC", "AICc", "approx")'))
+	if (rows(T)) {
+		st_matrix(Tname, T)
+		st_matrixrowstripe(Tname, tn)
+		st_matrixcolstripe(Tname, (J(6, 1, ""), ("unit root", "lags", "Stat",
+		                   ("1%", "5%", "10%") :+ " crit")'))
+	}
+	st_matrix(Lname, (L[1..4], s.invroot, ., nmodels, L[8])')
+	st_matrixrowstripe(Lname, (J(8, 1, ""), ("AR", "MA", "MAR", "MMA",
+	                   "invroot", "lags", "models", "iterations")'))
+	st_matrixcolstripe(Lname, ("", "value"))
+	bi = selectindex(R[,1] :== best[1] :& R[,2] :== best[2] :&
+	                 R[,3] :== best[3] :& R[,4] :== best[4] :&
+	                 R[,5] :== best[5] :& R[,12] :== 0 :& R[,6] :< .)
+	st_local("bestrow", strofreal(length(bi) ? bi[rows(bi)] : .))
+	st_local("best", "ARIMA(" + invtokens(strofreal((best[1], d, best[2])),
+	         ",") + ")" + (best[3] + D + best[4] ? "(" +
+	         invtokens(strofreal((best[3], D, best[4], m)), ",") + ")" : "") +
+	         (best[5] ? " with constant" : " without constant"))
+	st_local("rlabel", _aa_label(best[1], d, best[2], best[3], D, best[4], m,
+	         best[5]))
+	st_local("approx", strofreal(s.approx))
+	st_local("ic", s.ic)
+	st_local("dd", strofreal(d))
+	st_local("DD", strofreal(D))
+	st_local("mm", strofreal(m))
+}
+
+
 end
 
-version 15.1: lmbuild larimaauto.mlib, replace size(8)
+version 16.0: lmbuild larimaauto.mlib, replace size(128)
 * an extra line to even the total number

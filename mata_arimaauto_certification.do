@@ -1,4 +1,4 @@
-version 15.1
+version 16.0
 
 // CERTIFICATION FILE for ARIMAAuto()
 discard
