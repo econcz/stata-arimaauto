@@ -1,4 +1,4 @@
-* version 1.2.0  01dec2026
+* version 1.2.0  09dec2026
 
 version 16.0
 clear all
@@ -2794,4 +2794,3 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 end
 
 version 16.0: lmbuild larimaauto.mlib, replace size(128)
-* an extra line to even the total number

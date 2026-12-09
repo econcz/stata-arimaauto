@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.2.0  06dec2026}{...}
+{* *! version 1.2.0  09dec2026}{...}
 {vieweralsosee "[TS] arima" "mansection TS arima"}{...}
 {vieweralsosee "[TS] arima postestimation" "help arima postestimation"}{...}
 {vieweralsosee "" "--"}{...}
@@ -543,35 +543,152 @@ signs may need to be adjusted for tests other than {helpb hegy},
 {marker examples}{...}
 {title:Examples}
 
-        * Quarterly data, default mode: non-seasonal, seasonal and bulk
-        * estimation (the default mode needs hegy and kpss)
-        {cmd:. sysuse gnp96, clear}
-        {cmd:. arimaauto gnp96, noseasonal}
-        {cmd:. arimaauto gnp96, nomodels}
-        {cmd:. arimaauto gnp96, nostepwise maxmodels(15)}
+{pstd}
+Examples 1 to 4 use the default mode, which is specific to Stata and needs
+{helpb hegy} and {helpb kpss} (see Requirements above).
+Examples 5 to 7 use option {opt r}; the lines {cmd:* in R:} show the call of
+{cmd:auto.arima()} that gives the same model, and the comments below them
+the result of R ({bf:forecast} 9.0.2) and of {cmd:arimaauto}.
 
-        * Monthly data with a fixed seasonal difference and forecasts
+        * Example 1: annual data, default mode
+        * sample (life expectancy in the U.S., 1900-1999)
+        {cmd:. sysuse uslifeexp, clear}
+        {cmd:. tsset year}
+
+        * model: the tests choose d, the stepwise search p, q and the constant
+        {cmd:. arimaauto le}
+        * best model: ARIMA(0,1,3) with constant
+
+        * results
+        {cmd:. return list}
+        {cmd:. matrix list r(tests)}
+        {cmd:. matrix list r(models)}
+        {cmd:. display "best: `r(best)', row " r(bestmodel)}
+
+        * Example 2: quarterly data, seasonal and regular unit root tests
+        * sample (U.S. GNP, 1967q1-2002q2)
+        {cmd:. sysuse gnp96, clear}
+
+        * model: hegy chooses D, dfgls and kpss choose d
+        {cmd:. arimaauto gnp96}
+        * best model: ARIMA(2,0,1)(2,1,2,4) with constant
+
+        * models without seasonal terms, by the AIC, stationary, or with
+        * a stricter limit for the inverse roots
+        {cmd:. arimaauto gnp96, noseasonal ic(aic) nomodels}
+        {cmd:. arimaauto gnp96, stationary noseasonal nomodels}
+        {cmd:. arimaauto gnp96, noseasonal invroot(.99) nomodels}
+
+        * options of the tests: OLS detrending with a trend in hegy, no
+        * trend in dfgls and kpss, the 10% level, the lag by the BIC
+        {cmd:. arimaauto gnp96, hegy(nogls det(trend)) dfgls(notrend) }{...}
+{cmd:kpss(notrend) level(90) nomodels}
+        {cmd:. arimaauto gnp96, mode(bic) maxlag(8) nomodels}
+
+        * bulk estimation of at most 20 models instead of the stepwise search
+        {cmd:. arimaauto gnp96, nostepwise maxmodels(20) nomodels}
+
+        * Example 3: a regressor and options of arima
+        * sample (West German investment and income, quarterly)
+        {cmd:. webuse lutkepohl2, clear}
+
+        * model with dln_inc as a regressor
+        {cmd:. arimaauto dln_inv dln_inc, noseasonal}
+        * best model: ARIMA(0,0,1) without constant
+
+        * no constant in any model and robust standard errors
+        {cmd:. arimaauto dln_inv dln_inc, noseasonal noconstant }{...}
+{cmd:vce(robust) nomodels}
+
+        * Example 4: monthly data, fixed differences and forecasts
+        * sample (airline passengers, 1949-1960)
         {cmd:. webuse air2, clear}
+
+        * model: sarima() fixes D = 1 and the period 12
         {cmd:. arimaauto air, sarima(0,1,0,12)}
+        * best model: ARIMA(3,0,2)(0,1,0,12) with constant
+
+        * logarithms, fixed d = 1 and D = 1, search from ARIMA(0,1,1)(0,1,1,12)
+        {cmd:. generate double lair = ln(air)}
+        {cmd:. arimaauto lair, arima(0 1 1) sarima(0,1,1,12) nomodels}
+
+        * forecasts with 80% intervals
         {cmd:. arimaauto air, sarima(0,1,0,12) forecast(12) flevel(80) nomodels}
         {cmd:. matrix list r(forecasts)}
 
-        * As auto.arima() in R (the time variable of air2 is not monthly,
-        * so period(12) gives R's frequency): stepwise, bulk (AIC) and
-        * without a constant
-        {cmd:. arimaauto air, r period(12)}
-        {cmd:. arimaauto air, r period(12) ic(aic) nostepwise nomodels}
-        {cmd:. sysuse gnp96, clear}
-        {cmd:. arimaauto gnp96, r noconstant nomodels}
-
-        * Reading the results and the postestimation of arima
+        * Example 5: auto.arima() of R
+        * sample (AirPassengers; the time variable of air2 is not monthly,
+        * so that period(12) gives R's frequency)
         {cmd:. webuse air2, clear}
-        {cmd:. arimaauto air, r period(12) forecast(12) nomodels}
+
+        * in R: auto.arima(AirPassengers)
+        {cmd:. arimaauto air, r period(12)}
+        * R and arimaauto: ARIMA(2,1,1)(0,1,0)[12], AICc 1018.165
+
+        * in R: auto.arima(AirPassengers, ic = "bic")
+        {cmd:. arimaauto air, r period(12) ic(bic) nomodels}
+        * R and arimaauto: ARIMA(1,1,0)(0,1,0)[12]
+
+        * in R: auto.arima(AirPassengers, seasonal = FALSE)
+        {cmd:. arimaauto air, r noseasonal nomodels}
+        * R and arimaauto: ARIMA(4,1,2) with drift (with constant)
+
+        * in R: auto.arima(AirPassengers, d = 1, D = 1)
+        {cmd:. arimaauto air, r arima(0 1 0) sarima(0 1 0 12) nomodels}
+        * R and arimaauto: ARIMA(2,1,1)(0,1,0)[12]
+
+        * in R: auto.arima(AirPassengers, max.p = 2, max.q = 2, max.P = 1,
+        *       max.Q = 1, max.order = 4, stepwise = FALSE)
+        {cmd:. arimaauto air, r period(12) max(2 2) mmax(1 1) nostepwise }{...}
+{cmd:maxorder(4) nomodels}
+        * R and arimaauto: ARIMA(2,1,1)(0,1,0)[12]
+
+        * the estimation of the best model by Stata's arima
+        {cmd:. arimaauto air, r period(12) stataml nomodels}
+
+        * Example 6: logarithms, stationary models and forecasts in R mode
+        {cmd:. generate double lair = ln(air)}
+
+        * in R: auto.arima(log(AirPassengers))
+        {cmd:. arimaauto lair, r period(12) nomodels}
+        * R and arimaauto: ARIMA(0,1,1)(0,1,1)[12], AICc -483.210
+
+        * in R: auto.arima(log(AirPassengers), stepwise = FALSE,
+        *       approximation = FALSE)
+        {cmd:. arimaauto lair, r period(12) nostepwise }{...}
+{cmd:approximation(false) nomodels}
+        * R and arimaauto: ARIMA(0,1,1)(0,1,1)[12]
+
+        * in R: auto.arima(log(AirPassengers), stationary = TRUE)
+        {cmd:. arimaauto lair, r period(12) stationary nomodels}
+        * R and arimaauto: ARIMA(1,0,0)(0,0,2)[12] with non-zero mean
+
+        * in R: forecast(auto.arima(AirPassengers), h = 12, level = 80)
+        {cmd:. arimaauto air, r period(12) forecast(12) flevel(80) nomodels}
+        {cmd:. matrix list r(forecasts)}
+        * R and arimaauto: h = 1, 445.63 [430.89, 460.38];
+        *                  h = 12, 465.51 [440.82, 490.19]
+
+        * Example 7: quarterly data in R mode, results and postestimation
+        {cmd:. sysuse gnp96, clear}
+
+        * in R: auto.arima(gnp96), with gnp96 a quarterly ts object
+        {cmd:. arimaauto gnp96, r}
+        * R and arimaauto: ARIMA(2,2,1)
+
+        * in R: auto.arima(gnp96, approximation = TRUE)
+        {cmd:. arimaauto gnp96, r approximation(true) nomodels}
+        * R and arimaauto: ARIMA(1,2,1)
+
+        * no constant in any model, forecasts with 80% intervals
+        {cmd:. arimaauto gnp96, r noconstant forecast(8) flevel(80) nomodels}
+
+        * results: the replay and the postestimation of arima
         {cmd:. return list}
         {cmd:. matrix list r(models)}
-        {cmd:. display "best: `r(best)', row " r(bestmodel)}
         {cmd:. arimaauto, nomodels}
         {cmd:. estat aroots, nograph}
+        {cmd:. predict double res, residuals}
 
 {marker results}{...}
 {title:Stored results}
@@ -844,10 +961,10 @@ handled correctly; a {it:depvar} named {cmd:ARMA}, {cmd:ARMA}{it:#} or
 {p 8 10 2}
 - {cmd:arimaauto} requires Stata 16, restores the sort order of the data,
 uses temporary Mata objects (it no longer overwrites {cmd:AA}, {cmd:bm} and
-{cmd:j}) and passes the break key on (r(1)).{p_end}
-
-{pstd}
-See {bf:NEWS.md} for all changes.
+{cmd:j}) and passes the break key on (r(1));{p_end}
+{p 8 10 2}
+- detailed examples of the default mode and of option {opt r}, with the
+calls of {cmd:auto.arima()} of R that give the same models.{p_end}
 
 {title:What's new in version 1.1.0}
 

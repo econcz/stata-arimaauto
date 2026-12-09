@@ -1,6 +1,6 @@
 version 16.0
 
-// CERTIFICATION FILE for ARIMAAuto()
+// CERTIFICATION FILE for ARIMAAuto() 1.2.0 (larimaauto.mlib)
 discard
 clear all
 mata: AA = ARIMAAuto()

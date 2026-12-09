@@ -1,4 +1,4 @@
-*! version 1.2.0  01dec2026  I I Bolotov
+*! version 1.2.0  09dec2026  I I Bolotov
 program define arimaauto, rclass byable(recall) sortpreserve
 	version 16.0
 	/*
@@ -10,7 +10,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		replicates auto.arima() of the R package forecast instead.
 
 		Author: Ilya Bolotov, MBA, Ph.D.
-		Date: 15 January 2022
+		Date: 9 December 2026
 	*/
 	tempname limits tests msp vmaxLLF vminAIC vminSIC vminAICc AA bm JJ fc
 	// replay last result

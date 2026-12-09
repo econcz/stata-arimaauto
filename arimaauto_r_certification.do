@@ -1,7 +1,7 @@
 version 16.0
 
-* CERTIFICATION FILE for arimaauto, option r (auto.arima() of R's forecast)
-* expected results from forecast 9.0:
+* CERTIFICATION FILE for arimaauto 1.2.0, option r (auto.arima() of R's
+* forecast); expected results from forecast 9.0.2:
 *   air2 (AirPassengers): ARIMA(2,1,1)(0,1,0)[12], AICc 1018.165, LLF -504.924
 *   air2, stepwise = FALSE, ic = "aic": ARIMA(2,1,1)(2,1,0)[12], LLF -502.829
 *   gnp96 (frequency 4):  ARIMA(2,2,1), LLF -730.228
