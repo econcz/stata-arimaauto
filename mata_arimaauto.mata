@@ -254,6 +254,10 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	}
 	if (pos == 1) return(o)
 	if (pos <= ustrlen(o)) r = r + usubstr(o, pos, .)
+	/* if only blanks or tabs are left, there are no options (otherwise R  */
+	/* mode would take the separator of, e.g., ar(1) ma(1) for options of  */
+	/* arima and switch to Stata's estimation)                             */
+	if (! cols(_aa_opttokens(r))) r = ""
 	return(r)
 }
 

@@ -146,7 +146,8 @@ The second form replays the results of the last {cmd:arimaauto}.
         closing parenthesis, e.g. {cmd:maxlag(2)generate(g)} is two
         options, and an option name is bound to its argument across
         blanks, e.g. {cmd:maxlag (2)} is {cmd:maxlag(2)}. Everything else
-        is passed byte for byte. An {opt arima()}, {opt sarima()} or
+        is passed byte for byte (blanks left alone count as no
+        option). An {opt arima()}, {opt sarima()} or
         {opt iterate()} that {cmd:arimaauto} cannot read, e.g. with a tab
         from a macro before the parenthesis or {cmd:iterate(x)}, stops
         with r(198). A matrix in

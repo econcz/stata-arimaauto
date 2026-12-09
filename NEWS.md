@@ -227,6 +227,8 @@ was assisted by Claude (Anthropic), an AI assistant.
   - only the removed options are cut out; everything else is passed byte
     for byte (the options were rejoined with single blanks, so that, e.g.,
     `vce<tab>(robust)` from a macro, which `arima` rejects, was accepted);
+    blanks or tabs left alone count as no options, so that, with `r`,
+    `ar(1) ma(1)` does not switch the estimation to Stata's `arima`;
   - an `arima()`, `sarima()` or `iterate()` that the syntax of `arimaauto`
     cannot read (e.g. with a tab from a macro before the parenthesis, or
     `iterate(x)`) stops with r(198), in both modes; it fell among the
