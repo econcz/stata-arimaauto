@@ -873,6 +873,9 @@ struct _aa_r
 	struct _aa_errors scalar errors
 	`SS' depv, indv, touse, o_arima, ic, iw
 	`RS' m, d, D, n, iter, approx, offset, trace, invroot, ad, am, k, engine
+	`RS' nobs, na, nfix     /* observations, any missing values, fixed mean */
+	`RS' nuse               /* observations with nonmissing regressors      */
+	real colvector okx      /* the rows with nonmissing regressors          */
 	real colvector y, w
 	`RM' X, Z, R
 }
@@ -880,9 +883,11 @@ struct _aa_r
 `RS' _aa_isconst(real colvector x0)
 {
 	/* is.constant(): all.equal(x, rep(x[1], length(x)))                      */
+	/* (a series with missing values is constant only if all are missing)    */
 	real colvector x, out, t
 	`RS' xy, xn
-	x = select(x0, x0 :< .)
+	if (hasmissing(x0)) return(! any(x0 :< .))
+	x = x0
 	if (rows(x) <= 1) return(1)
 	out = (x :== x[1])
 	if (all(out)) return(1)
@@ -1100,11 +1105,14 @@ real colvector _aa_stlma(real colvector x, `RS' n, `RS' len)
 	return(mod(y, 2) ? y : y + 1)
 }
 
-`RS' _aa_seas(real colvector y, `RS' m)
+`RS' _aa_seas(real colvector y0, `RS' m)
 {
-	/* seas.heuristic(): mstl() = stl(x, s.window = 11) for one season       */
-	real colvector season, trend, w1, w2, w3, rem
+	/* seas.heuristic(): mstl() = stl(x, s.window = 11) for one season;     */
+	/* missing values are interpolated and left out of the variances        */
+	real colvector y, season, trend, w1, w2, w3, rem
 	`RS' n, ns, nt, nl, j
+	y  = _aar_nainterp(y0, m)
+	if (! rows(y)) return(0)
 	n  = rows(y)
 	ns = 11
 	nt = _aa_nextodd(ceil(1.5 * m / (1 - 1.5 / ns)))
@@ -1124,7 +1132,375 @@ real colvector _aa_stlma(real colvector x, `RS' n, `RS' len)
 		trend  = _aa_stless(w1, n, nt, 1, ceil(nt / 10))
 	}
 	rem = y - season - trend
+	if (hasmissing(y0)) {
+		rem    = select(rem,    y0 :< .)
+		season = select(season, y0 :< .)
+	}
+	/* 0 / 0: the test of R fails, and there is no (further) difference       */
+	if (! (variance(rem + season) > 0)) return(0)
 	return(max((0, min((1, 1 - variance(rem) / variance(rem + season))))))
+}
+
+// --------------------------------------------------------------------------
+// na.interp() of forecast: linear interpolation of missing values, for a
+// seasonal series after a robust STL decomposition (stl() of R, Cleveland et
+// al., 1990)
+// --------------------------------------------------------------------------
+real scalar _aar_stlest(real colvector y, real scalar n, real scalar len,
+                        real scalar ideg, real scalar xs, real scalar nleft,
+                        real scalar nright, real scalar userw,
+                        real colvector rw)
+{
+	// the loess estimate at xs from y[nleft..nright], missing if the weights
+	// are zero
+	real scalar    h, a, b, c
+	real colvector j, r, w
+
+	h = max((xs - nleft, nright - xs))
+	if (len > n) h = h + floor((len - n) / 2)
+	j = (nleft::nright)
+	r = abs(j :- xs)
+	if (h > 0) w = (r :<= 0.999 * h) :* ((r :<= 0.001 * h) +
+	               (r :> 0.001 * h) :* (1 :- (r / h) :^ 3) :^ 3)
+	else       w = (r :== 0)
+	if (userw) w = w :* rw[|nleft \ nright|]
+	a = sum(w)
+	if (a <= 0) return(.)
+	w = w / a
+	if (h > 0 & ideg > 0) {
+		a = sum(w :* j)
+		b = xs - a
+		c = sum(w :* (j :- a) :^ 2)
+		if (sqrt(c) > 0.001 * (n - 1)) w = w :* (b / c * (j :- a) :+ 1)
+	}
+	return(sum(w :* y[|nleft \ nright|]))
+}
+
+real colvector _aar_stless(real colvector y, real scalar n, real scalar len,
+                           real scalar ideg, real scalar njump,
+                           real scalar userw, real colvector rw)
+{
+	real colvector ys
+	real scalar    newnj, nleft, nright, nsh, i, j, k, v, delta
+
+	ys = J(n, 1, 0)
+	if (n < 2) return(y[1])
+	newnj  = min((njump, n - 1))
+	nsh    = floor((len + 1) / 2)
+	nleft  = 1
+	nright = min((len, n))
+	for (i = 1; i <= n; i = i + newnj) {
+		if (len < n) {
+			if (newnj == 1) {
+				if (i > nsh & nright != n) {
+					nleft++
+					nright++
+				}
+			}
+			else if (i < nsh) {
+				nleft  = 1
+				nright = len
+			}
+			else if (i >= n - nsh + 1) {
+				nleft  = n - len + 1
+				nright = n
+			}
+			else {
+				nleft  = i - nsh + 1
+				nright = len + i - nsh
+			}
+		}
+		v     = _aar_stlest(y, n, len, ideg, i, nleft, nright, userw, rw)
+		ys[i] = (v < . ? v : y[i])
+	}
+	if (newnj == 1) return(ys)
+	for (i = 1; i <= n - newnj; i = i + newnj) {
+		delta = (ys[i + newnj] - ys[i]) / newnj
+		for (j = i + 1; j < i + newnj; j++) ys[j] = ys[i] + delta * (j - i)
+	}
+	k = floor((n - 1) / newnj) * newnj + 1
+	if (k != n) {
+		v     = _aar_stlest(y, n, len, ideg, n, nleft, nright, userw, rw)
+		ys[n] = (v < . ? v : y[n])
+		if (k != n - 1) {
+			delta = (ys[n] - ys[k]) / (n - k)
+			for (j = k + 1; j < n; j++) ys[j] = ys[k] + delta * (j - k)
+		}
+	}
+	return(ys)
+}
+
+real colvector _aar_stlss(real colvector y, real scalar n, real scalar m,
+                          real scalar ns, real scalar nsjump,
+                          real scalar userw, real colvector rw)
+{
+	real colvector season, idx, sub, w, z
+	real scalar    j, k, v
+
+	season = J(n + 2 * m, 1, 0)
+	for (j = 1; j <= m; j++) {
+		k   = floor((n - j) / m) + 1
+		idx = (0::(k - 1)) * m :+ j
+		sub = y[idx]
+		w   = (userw ? rw[idx] : J(k, 1, 1))
+		z   = J(k + 2, 1, 0)
+		z[|2 \ k + 1|] = _aar_stless(sub, k, ns, 0, nsjump, userw, w)
+		v = _aar_stlest(sub, k, ns, 0, 0, 1, min((ns, k)), userw, w)
+		z[1] = (v < . ? v : z[2])
+		v = _aar_stlest(sub, k, ns, 0, k + 1, max((1, k - ns + 1)), k,
+		                userw, w)
+		z[k + 2] = (v < . ? v : z[k + 1])
+		season[(0::(k + 1)) * m :+ j] = z
+	}
+	return(season)
+}
+
+real colvector _aar_stlma(real colvector x, real scalar len)
+{
+	real colvector ave
+	real scalar    j, v
+
+	ave = J(rows(x) - len + 1, 1, 0)
+	v   = sum(x[|1 \ len|])
+	ave[1] = v / len
+	for (j = 2; j <= rows(ave); j++) {
+		v = v - x[j - 1] + x[len + j - 1]
+		ave[j] = v / len
+	}
+	return(ave)
+}
+
+real colvector _aar_psort(real colvector a0, real rowvector ind)
+{
+	// the partial sorting of stl() (Singleton's algorithm), kept exactly, as
+	// the robustness weights depend on it
+	real colvector a
+	real rowvector il, iu, indl, indu
+	real scalar    i, j, k, l, m, p, jl, ju, ij, t, tt, lab
+
+	a = a0
+	if (rows(a) < 2 | cols(ind) == 0) return(a)
+	il = iu = indl = indu = J(1, 17, 0)
+	jl = 1
+	ju = cols(ind)
+	indl[1] = 1
+	indu[1] = ju
+	i = m = 1
+	j = rows(a)
+	k = l = t = 0
+	lab = 161
+	while (1) {
+		if (lab == 161) lab = (i < j ? 10 : 166)
+		else if (lab == 166) {
+			m--
+			if (m == 0) return(a)
+			i   = il[m]
+			j   = iu[m]
+			jl  = indl[m]
+			ju  = indu[m]
+			lab = (jl <= ju ? 173 : 166)
+		}
+		else if (lab == 173) lab = (j - i > 10 ? 10 : 174)
+		else if (lab == 10) {
+			k  = i
+			ij = floor((i + j) / 2)
+			t  = a[ij]
+			if (a[i] > t) {
+				a[ij] = a[i]
+				a[i]  = t
+				t     = a[ij]
+			}
+			l = j
+			if (a[j] < t) {
+				a[ij] = a[j]
+				a[j]  = t
+				t     = a[ij]
+				if (a[i] > t) {
+					a[ij] = a[i]
+					a[i]  = t
+					t     = a[ij]
+				}
+			}
+			while (1) {
+				l--
+				if (a[l] <= t) {
+					tt = a[l]
+					k++
+					while (a[k] < t) k++
+					if (k > l) break
+					a[l] = a[k]
+					a[k] = tt
+				}
+			}
+			indl[m] = jl
+			indu[m] = ju
+			p = m
+			m++
+			lab = 173
+			if (l - i <= j - k) {
+				il[p] = k
+				iu[p] = j
+				j     = l
+				while (1) {
+					if (jl > ju) {
+						lab = 166
+						break
+					}
+					if (ind[ju] <= j) break
+					ju--
+				}
+				if (lab != 166) indl[p] = ju + 1
+			}
+			else {
+				il[p] = i
+				iu[p] = l
+				i     = k
+				while (1) {
+					if (jl > ju) {
+						lab = 166
+						break
+					}
+					if (ind[jl] >= i) break
+					jl++
+				}
+				if (lab != 166) indu[p] = jl - 1
+			}
+		}
+		else if (i == 1) lab = 161
+		else {
+			for (; i < j; i++) {
+				t = a[i + 1]
+				if (a[i] > t) {
+					k = i
+					do {
+						a[k + 1] = a[k]
+						k--
+					} while (t < a[k])
+					a[k + 1] = t
+				}
+			}
+			lab = 166
+		}
+	}
+}
+
+real colvector _aar_stlrob(real colvector y, real scalar m)
+{
+	// the seasonal component of stl(y, s.window = 11, robust = TRUE)
+	real colvector trend, season, rw, w2, w3, r
+	real scalar    n, nt, nl, k, mid, cmad
+
+	n  = rows(y)
+	nt = ceil(1.5 * m / (1 - 1.5 / 11))
+	nt = max((3, nt + !mod(nt, 2)))
+	nl = max((3, m + !mod(m, 2)))
+	trend = J(n, 1, 0)
+	rw    = J(n, 1, 1)
+	for (k = 0; k <= 15; k++) {
+		w2     = _aar_stlss(y - trend, n, m, 11, 2, k > 0, rw)
+		w3     = _aar_stlma(_aar_stlma(_aar_stlma(w2, m), m), 3)
+		season = w2[|m + 1 \ m + n|] -
+		         _aar_stless(w3, n, nl, 1, ceil(nl / 10), 0, rw)
+		trend  = _aar_stless(y - season, n, nt, 1, ceil(nt / 10), k > 0, rw)
+		if (k == 15) break
+		// bisquare weights of the residuals scaled by 6 MAD
+		r    = abs(y - trend - season)
+		mid  = floor(n / 2) + 1
+		cmad = 3 * sum(_aar_psort(r, (mid, n - mid + 1))[(mid \ n - mid + 1)])
+		if (cmad > 0) rw = (r :<= 0.001 * cmad) + (r :> 0.001 * cmad) :*
+		                   (r :<= 0.999 * cmad) :* (1 :- (r / cmad) :^ 2) :^ 2
+		else          rw = (r :== 0)
+	}
+	return(season)
+}
+
+real colvector _aar_interp(real colvector idx, real colvector v,
+                           real scalar n)
+{
+	// linear interpolation at 1..n, constant outside the observations
+	real colvector x
+	real scalar    i, k
+
+	x = J(n, 1, v[1])
+	k = 1
+	for (i = 1; i <= n; i++) {
+		while (k < rows(idx)) {
+			if (idx[k + 1] > i) break
+			k++
+		}
+		if (i <= idx[1])              x[i] = v[1]
+		else if (k == rows(idx))      x[i] = v[k]
+		else if (i == idx[k])         x[i] = v[k]
+		else x[i] = v[k] + (v[k + 1] - v[k]) / (idx[k + 1] - idx[k]) *
+		            (i - idx[k])
+	}
+	return(x)
+}
+
+real colvector _aar_lmpred(real matrix X, real colvector idx,
+                        real colvector y)
+{
+	// the predictions of R's lm(y ~ X) for all rows, estimated on the rows
+	// idx: a column that depends on the columns before it (tolerance 1e-7) is
+	// left out, as in R, e.g. if a season is never observed
+	real matrix    Q
+	real colvector v
+	real rowvector keep
+	real scalar    j, k, nv, nr
+
+	Q    = J(rows(idx), 0, .)
+	keep = J(1, 0, .)
+	for (j = 1; j <= cols(X); j++) {
+		v  = X[idx, j]
+		nv = sqrt(quadcross(v, v))
+		for (k = 1; k <= 2 & cols(Q); k++) v = v - Q * quadcross(Q, v)
+		nr = sqrt(quadcross(v, v))
+		if (nr > 0 & nr >= 1e-7 * nv) {
+			Q    = Q, v / nr
+			keep = keep, j
+		}
+	}
+	return(X[., keep] * qrsolve(X[idx, keep], y[idx]))
+}
+
+real colvector _aar_nainterp(real colvector y, real scalar m)
+{
+	real colvector x, idx, mis, z, season, sa
+	real matrix    X, V
+	real scalar    n, k, d, lo, hi
+
+	if (!hasmissing(y)) return(y)
+	n   = rows(y)
+	idx = selectindex(y :< .)
+	if (rows(idx) < 2) return(J(0, 1, .))
+	if (m <= 1 | rows(idx) <= 2 * m) return(_aar_interp(idx, y[idx], n))
+	// a regression on Fourier terms and a polynomial trend
+	X = J(n, 1, 1)
+	z = (1::n)
+	for (k = 1; k <= min((floor(m / 2), 5)); k++) {
+		if (2 * k != m) X = X, sin(2 * pi() * k / m * z)
+		X = X, cos(2 * pi() * k / m * z)
+	}
+	z = (z :- mean(z)) / sqrt((n * n - 1) / 12)
+	// orthogonal polynomials, as poly()
+	V = J(n, 1, 1 / sqrt(n))
+	for (d = 1; d <= min((max((floor(n / 10), 1)), 6)); d++) {
+		sa = z :^ d
+		for (k = 1; k <= 2; k++) sa = sa - V * quadcross(V, sa)
+		V  = V, sa / sqrt(quadcross(sa, sa))
+	}
+	X = X, V[|1, 2 \ n, .|]
+	mis    = selectindex(y :>= .)
+	x      = y
+	x[mis] = _aar_lmpred(X, idx, y)[mis]
+	season = _aar_stlrob(x, m)
+	sa     = _aar_interp(idx, (x - season)[idx], n)
+	x[mis] = sa[mis] + season[mis]
+	lo = min(y)
+	hi = max(y)
+	if (max(x) > hi + 0.5 * (hi - lo) | min(x) < lo - 0.5 * (hi - lo))
+		return(_aar_interp(idx, y[idx], n))
+	return(x)
 }
 
 void _aa_expand(`RM' b, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' m, `RM' phi,
@@ -1491,7 +1867,7 @@ struct _aa_o
 {
 	real colvector w, y0
 	`RM' Z, X0, arma, ps, Delta
-	`RS' kind, trans, ncond, na, dbg, d, D
+	`RS' kind, trans, ncond, na, dbg, d, D, miss
 }
 
 `RS' _aa_dlike(real colvector u, `RM' phi, `RM' theta, `RM' Delta, `RS' ssl,
@@ -1550,16 +1926,21 @@ struct _aa_o
 			}
 			Pnew = Pnew + V
 		}
+		if (u[l] >= .) {                         /* a missing value */
+			a  = anew
+			Pk = Pnew
+			continue
+		}
 		resid = u[l] - Z' * anew
 		M     = Pnew * Z
 		gain  = Z' * M
 		if (gain < 1e4) {
 			nu++
-			ssl = ssl + resid * resid / gain
+			ssl = ssl + (resid * resid) / gain
 			sml = sml + ln(gain)
 		}
-		a  = anew + M * (resid / gain)
-		Pk = Pnew - M * M' / gain
+		a  = anew + (M * resid) / gain
+		Pk = Pnew - (M * M') / gain
 	}
 	return(0)
 }
@@ -1735,11 +2116,11 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		gain  = M[1]
 		if (gain < 1e4) {
 			nu++
-			ssq    = ssq + resid * resid / gain
+			ssq    = ssq + (resid * resid) / gain
 			sumlog = sumlog + ln(gain)
 		}
-		a = anew + M * (resid / gain)
-		if (! steady) P = Pnew - M * M' / gain
+		a = anew + (M * resid) / gain
+		if (! steady) P = Pnew - (M * M') / gain
 	}
 	return(0)
 }
@@ -1752,7 +2133,7 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	/* + p + P ns) with sequential sums                                       */
 	real colvector w, ar, e
 	`RM' nz
-	`RS' n, lp, lq, l, k, j, tmp
+	`RS' n, lp, lq, l, k, j, tmp, miss
 	n  = rows(u)
 	lp = cols(phi)
 	lq = cols(theta)
@@ -1762,13 +2143,15 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	nu = n - ncond
 	if (nu <= 0) return(.)
 	/* the zero coefficients of the expanded seasonal polynomials are       */
-	/* skipped: x - 0 y = x, so the sums are those of R                      */
+	/* skipped: x - 0 y = x, so the sums are those of R; with missing       */
+	/* values, they are kept, as 0 * NA is NA                                */
+	miss = hasmissing(w)
 	ar = w[|ncond+1\n|]
 	for (j = 1; j <= lp; j++) {
-		if (phi[j] != 0) ar = ar - phi[j] * w[|ncond+1-j\n-j|]
+		if (phi[j] != 0 | miss) ar = ar - phi[j] * w[|ncond+1-j\n-j|]
 	}
 	if (lq) {
-		nz = selectindex(theta :!= 0)
+		nz = (miss ? (1..lq) : selectindex(theta :!= 0))
 		if (! length(nz)) nz = J(1, 0, .)
 		e  = J(n, 1, 0)
 		for (l = ncond + 1; l <= n; l++) {
@@ -1782,6 +2165,11 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		}
 		ar = e[|ncond+1\n|]
 	}
+	if (hasmissing(ar)) {                        /* missing residuals */
+		ar = select(ar, ar :< .)
+		nu = rows(ar)
+		if (! nu) return(.)
+	}
 	e = runningsum(ar :* ar)
 	return(e[nu])
 }
@@ -1789,7 +2177,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 `RS' _aa_obj(struct _aa_o scalar o, `RM' sp)
 {
 	/* objective at the scaled parameters sp (optim's fminfn): armaCSS() or  */
-	/* armafn() of stats::arima                                               */
+	/* armafn() of stats::arima; a model without parameters whose residuals  */
+	/* are all 0 has the objective -Inf in R: mindouble() here                */
 	`RM' x, b, phi, theta
 	real colvector u
 	`RS' ssq, sumlog, nu
@@ -1801,6 +2190,7 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		           phi, theta)
 		ssq = _aa_css2((cols(o.X0) ? o.y0 - o.X0 * x[|o.na+1\cols(x)|]' :
 		               o.y0), o.d, o.D, o.arma[5], phi, theta, o.ncond, nu)
+		if (ssq == 0 & nu > 0 & ! cols(sp)) return(mindouble())
 		return(ssq > 0 & ssq < . ? 0.5 * ln(ssq / nu) : .)
 	}
 	if (o.kind == 3) {
@@ -1810,6 +2200,7 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		if (_aa_dlike((cols(o.X0) ? o.y0 - o.X0 * x[|o.na+1\cols(x)|]' :
 		              o.y0), phi, theta, o.Delta, ssq, sumlog, nu))
 			return(maxdouble())
+		if (ssq == 0 & nu > 0 & ! cols(sp)) return(mindouble())
 		if (! (ssq > 0 & ssq < . & nu > 0)) return(.)
 		return(0.5 * (ln(ssq / nu) + sumlog / nu))
 	}
@@ -1960,8 +2351,12 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	`RM' Hn, V
 	Hn = H * nused
 	if (hasmissing(Hn)) return(0)
-	if (! (1 / cond(Hn) >= epsilon(1))) return(0)
-	V = A' * lusolve(Hn, A)
+	/* solve() in R stops if the reciprocal condition number (1-norm) is     */
+	/* below epsilon(1); the default tolerance of lusolve() is larger        */
+	V  = luinv(Hn, 0)
+	if (hasmissing(V)) return(0)
+	if (! (1 / (norm(Hn, 1) * norm(V, 1)) >= epsilon(1))) return(0)
+	V = A' * lusolve(Hn, A, 0)
 	if (hasmissing(V)) return(0)
 	return(! any(diagonal(V) :< 0))
 }
@@ -1970,9 +2365,9 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
               `RS' css, `RS' xc, `RM' coef, `RS' sig2, `RS' ok,
               | `RS' polish, `RS' conv)
 {
-	/* polish = 1 (the selected model): for d + D > 0, ML on R's likelihood */
-	/* (the differences in the state) instead of the differenced series, so */
-	/* that R's coefficients are followed; conv: BFGS converged (R's code 0) */
+	/* for d + D > 0, ML on R's likelihood (the differences in the state);  */
+	/* polish = 1 (the selected model): sig2 is that of the differenced     */
+	/* series, for arima; conv: BFGS converged (R's code 0)                  */
 	/* stats::arima(method = "CSS-ML" or, with css, "CSS") of one model:     */
 	/* returns (loglik, value); coef (R's order: ar, ma, sar, sma, then the  */
 	/* regressors: intercept or drift, xreg), sig2 (sigma2 of arima) and ok  */
@@ -1980,8 +2375,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	/* offset model (no drift)                                                */
 	struct _aa_o scalar o
 	`RM' Xu, Sv, Su, Ss, Svt, Zd, b0, ses, init, arma, res, coefi, A, H, phi
-	`RM' theta
-	real colvector e
+	`RM' theta, Z0, fv
+	real colvector e, w0
 	`RS' na, nx, nused, Fmin, fail, err, ll, value, ssq, sumlog, nu, rot, sc
 	`RS' llr, s2r, i
 	if (args() < 12) polish = 0
@@ -2001,21 +2396,34 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	nx  = cols(Xu)
 	rot = (nx > 1)
 	if (rot) {
-		svd(Xu, Su, Ss, Svt)
+		svd(rows(s.okx) ? select(Xu, s.okx) : Xu, Su, Ss, Svt)
 		Sv = Svt'
 		Xu = Xu * Sv
 	}
 	Zd = (nx ? _aa_diff(_aa_diff(Xu, s.m, s.D), 1, s.d) : J(rows(s.w), 0, .))
-	nused = rows(s.w)
+	nused = s.nuse - s.d - s.D * s.m
+	if (nused <= 0) return((., .))
 	/* initial values and parscale: lm(dx ~ dxreg - 1)                       */
 	b0  = J(1, 0, .)
 	ses = J(1, 0, .)
 	if (nx) {
-		if (nused <= nx) return((., .))
-		b0  = qrsolve(Zd, s.w)'
-		e   = s.w - Zd * b0'
-		ses = sqrt(diagonal(quadcross(e, e) / (nused - nx) *
-		                    invsym(quadcross(Zd, Zd))))'
+		w0 = s.w
+		Z0 = Zd
+		if (s.na) {
+			/* lm() leaves the missing values out; without any difference,   */
+			/* it uses the levels                                             */
+			if (! any(w0 :< .)) {
+				w0 = s.y
+				Z0 = Xu
+			}
+			Z0 = select(Z0, w0 :< .)
+			w0 = select(w0, w0 :< .)
+		}
+		if (rows(w0) <= nx) return((., .))
+		b0  = qrsolve(Z0, w0)'
+		e   = w0 - Z0 * b0'
+		ses = sqrt(diagonal(quadcross(e, e) / (rows(w0) - nx) *
+		                    invsym(quadcross(Z0, Z0))))'
 		if (hasmissing(ses) | any(ses :<= 0)) return((., .))
 	}
 	o.w     = s.w
@@ -2030,10 +2438,16 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	o.ps    = (J(1, na, 1), 10 * ses)
 	o.ncond = s.d + s.D * s.m + p + P * s.m
 	init    = (J(1, na, 0), b0)
-	/* CSS                                                                    */
+	o.miss  = s.na
+	o.Delta = J(1, 0, .)
+	/* CSS (with missing values, method "CSS-ML" of stats::arima is "ML")     */
 	o.kind  = 1
 	o.trans = 0
-	if (cols(init)) {
+	if (s.na & ! css) {
+		res  = init
+		fail = 1
+	}
+	else if (cols(init)) {
 		res = _aa_vmmin(o, init :/ o.ps, s.iter, Fmin, fail, err) :* o.ps
 		if (err) return((., .))
 	}
@@ -2069,10 +2483,11 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		o.kind  = 2
 		o.trans = 1
 		o.ncond = 0
-		if (polish & s.d + s.D > 0) {
-			/* the selected model: ML on R's likelihood (the differences in */
-			/* the state, kappa = 1e6) from the CSS estimates, as            */
-			/* stats::arima, so that R's path and coefficients are followed  */
+		if (s.na) o.kind = 3
+		if (s.d + s.D > 0) {
+			/* ML on R's likelihood (the differences in the state, kappa =   */
+			/* 1e6) from the CSS estimates, as stats::arima, so that R's     */
+			/* path and coefficients are followed                            */
 			o.Delta = 1
 			for (i = 1; i <= s.d; i++) o.Delta = polymult(o.Delta, (1, -1))
 			for (i = 1; i <= s.D; i++) o.Delta = polymult(o.Delta,
@@ -2106,6 +2521,17 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 		}
 		value = Fmin
 		coef  = _aa_undopars(res, arma)
+		if (o.kind == 3 & (s.na | ! polish)) {
+			/* the exact likelihood of the undifferenced series               */
+			fv = J(1, 0, .)
+			if (rot) coef[|na+1\na+nx|] = (Sv * coef[|na+1\na+nx|]')'
+			if (_aa_rsig2(s, p, q, P, Q, c - xc * c * (s.d + s.D == 1), coef, 0,
+			              fv, llr, s2r) >= .)              return((., .))
+			sig2 = (value == mindouble() ? 0 : s2r)
+			ok   = 1
+			return((-0.5 * (2 * nused * value + nused + nused * ln(2 * pi())),
+			        value))
+		}
 		/* sigma2 = ssq / n.used at the final estimates                      */
 		_aa_transpars((na ? coef[|1\na|] : J(1, 0, .)), arma, 0, phi, theta)
 		ssq = sumlog = nu = 0
@@ -2115,15 +2541,6 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	}
 	if (rot) coef[|na+1\na+nx|] = (Sv * coef[|na+1\na+nx|]')'
 	ll = -0.5 * (2 * nused * value + nused + nused * ln(2 * pi()))
-	if (! css & s.d + s.D > 0 & o.kind != 3) {
-		/* R's likelihood: the differences in the state with kappa = 1e6    */
-		/* (stats::arima), at the estimates                                  */
-		if (_aa_rsig2(s, p, q, P, Q, c - xc * c * (s.d + s.D == 1), coef, 0,
-		              A, llr, s2r) < . & llr < .) {
-			ll   = llr
-			sig2 = s2r
-		}
-	}
 	ok = 1
 	return((ll, value))
 }
@@ -2175,20 +2592,23 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 }
 
 `RS' _aa_rsig2(struct _aa_r scalar s, `RS' p, `RS' q, `RS' P, `RS' Q,
-                `RS' c, `RM' coef, `RS' h, `RM' fvar, `RS' llr, `RS' s2r)
+                `RS' c, `RM' coef, `RS' h, `RM' fvar, `RS' llr, `RS' s2r,
+                | `RM' fmean)
 {
 	/* also llr: the log likelihood of stats::arima (ARIMA_Like with the    */
 	/* differences in the state, observations with a gain below 1e4), and   */
 	/* s2r: its sigma2 (ssq / n.used)                                        */
 	/* also fvar: the forecast variances / sigma2 of R's KalmanForecast()    */
-	/* for h steps from the final state of the filter (forecast.Arima)       */
+	/* for h steps from the final state of the filter (forecast.Arima), and  */
+	/* fmean: the means without the part of the regressors                   */
 	/* sigma2 of forecast's myarima(): sum of the squared standardized       */
 	/* residuals of stats::arima (ARIMA_Like on the undifferenced series,    */
 	/* the differences in the state with kappa = 1e6, so the first d + D m   */
 	/* residuals are included) / (nstar - npar + 1)                          */
 	`RM' phi, theta, Xu, Delta, T, Pn, Pnew, Pk, V, Q0
 	real colvector y, a, anew, Z, R, M
-	`RS' na, nx, r, nd, rd, l, resid, gain, ssq, npar, nstar, i, ssl, sml, nu
+	`RS' na, nx, r, nd, rd, l, resid, gain, ssq, npar, nstar, i, ssl, sml, nu,
+	     nused
 	na = p + q + P + Q
 	llr = s2r = .
 	Xu = J(s.n, 0, .)
@@ -2234,30 +2654,39 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	for (l = 1; l <= s.n; l++) {
 		anew  = T * a
 		Pnew  = (l == 1 ? Pn : T * Pk * T' + V)
+		if (y[l] >= .) {                         /* a missing value */
+			a  = anew
+			Pk = Pnew
+			continue
+		}
 		resid = y[l] - Z' * anew
 		M     = Pnew * Z
 		gain  = Z' * M
-		ssq   = ssq + resid * resid / gain
+		ssq   = ssq + (resid * resid) / gain
 		if (gain < 1e4) {
 			nu++
-			ssl = ssl + resid * resid / gain
+			ssl = ssl + (resid * resid) / gain
 			sml = sml + ln(gain)
 		}
-		a     = anew + M * (resid / gain)
-		Pk    = Pnew - M * M' / gain
+		a     = anew + (M * resid) / gain
+		Pk    = Pnew - (M * M') / gain
 	}
-	fvar = J(1, h, .)
+	fvar = fmean = J(1, h, .)
 	for (l = 1; l <= h; l++) {
 		a  = T * a
+		fmean[l] = Z' * a
+		if (c & s.d + s.D == 0) fmean[l] = fmean[l] + coef[na+1]
+		if (c & s.d + s.D == 1) fmean[l] = fmean[l] + coef[na+1] * (s.n + l)
 		Pk = T * Pk * T' + V
 		fvar[l] = Z' * Pk * Z
 	}
-	npar  = na + nx + 1
-	nstar = s.n - s.d - s.D * s.m
+	npar  = na + nx + 1 - s.nfix
+	nstar = s.nobs - s.d - s.D * s.m
+	nused = s.nuse - s.d - s.D * s.m             /* n.used of stats::arima */
 	if (nu > 0 & ssl > 0) {
-		llr = -0.5 * (nstar * (ln(ssl / nu) + sml / nu) + nstar +
-		              nstar * ln(2 * pi()))
-		s2r = ssl / nstar
+		llr = -0.5 * (nused * (ln(ssl / nu) + sml / nu) + nused +
+		              nused * ln(2 * pi()))
+		s2r = ssl / nused
 	}
 	return(ssq / (nstar - npar + 1))
 }
@@ -2300,7 +2729,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	/* ord = (p, q, P, Q); returns (loglik, value), coef, sig2 and ok        */
 	struct _aa_r scalar s
 	s.y = y
-	s.n = rows(y)
+	s.n = s.nobs = s.nuse = rows(y)
+	s.na = s.nfix = 0
 	s.m = m
 	s.d = d
 	s.D = D
@@ -2330,7 +2760,7 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	if (ok) {
 		na    = p + q + P + Q
 		npar  = cols(coef) + 1
-		nstar = s.n - s.d - s.D * s.m
+		nstar = s.nobs - s.d - s.D * s.m
 		ll    = r[1]
 		aic   = (approx ? s.offset + nstar * ln(sig2) + 2 * npar
 		                : -2 * ll + 2 * npar)
@@ -2343,10 +2773,95 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 			ic   = s.ic == "bic" ? bic : (s.ic == "aic" ? aic : aicc)
 			if (mr < 1 / s.invroot) ic = aic = bic = aicc = .
 		}
+		else if (r[2] == mindouble() & (! approx | s.offset < .))
+			ic = aic = bic = aicc = mindouble()                  /* -Inf */
 	}
 	if (s.trace) printf(" %s : %s\n", _aa_label(p, s.d, q, P, s.D, Q, s.m, c),
-	                    ic < . ? strofreal(ic, "%12.0g") : "Inf")
+	                    ic == mindouble() ? "-Inf" :
+	                    (ic < . ? strofreal(ic, "%12.0g") : "Inf"))
 	return((ic, ll, aic, bic, aicc, (mr < 2 ? 1 / mr : 0)))
+}
+
+`SS' _aa_eq(struct _aa_r scalar s)
+{
+	/* e(depvar) of arima: the dependent variable with its differences       */
+	`SS' ops
+	ops = (s.D ? "S" + (s.m != 1 ? strofreal(s.m) : "") : "") +
+	      (s.d ? "D" + (s.d != 1 ? strofreal(s.d) : "") : "")
+	return((ops != "" ? ops + "." : "") + s.depv)
+}
+
+`RS' _aa_epost(struct _aa_r scalar s, `RM' b, `SS' bn, `RS' conv)
+{
+	/* post the estimates bn of the model b in the order of arima, without   */
+	/* standard errors: arima cannot evaluate or estimate the model, e.g.,   */
+	/* for lack of observations                                              */
+	string matrix cs
+	`RS' i
+	`SS' eq
+	eq = _aa_eq(s)
+	cs = (s.indv != "" ? (J(cols(tokens(s.indv)), 1, eq), tokens(s.indv)') :
+	                     J(0, 2, ""))
+	if (b[5]) cs = cs \ (eq, "_cons")
+	for (i = 1; i <= b[1]; i++) cs = cs \ ("ARMA", _aa_lag(i) + "ar")
+	for (i = 1; i <= b[2]; i++) cs = cs \ ("ARMA", _aa_lag(i) + "ma")
+	eq = "ARMA" + strofreal(s.m)
+	for (i = 1; i <= b[3]; i++) cs = cs \ (eq, _aa_lag(i) + "ar")
+	for (i = 1; i <= b[4]; i++) cs = cs \ (eq, _aa_lag(i) + "ma")
+	st_matrixcolstripe(bn, (cs \ ("sigma", "_cons")))
+	return(_stata("_arimaauto_epost " + bn + " " + s.touse + " " +
+	              strofreal(s.nuse - s.d - s.D * s.m) + " . " + _aa_eq(s) +
+	              " " + strofreal(conv < . ? conv : 1) + " 0", 1))
+}
+
+`SS' _aa_lag(`RS' i) return("L" + (i > 1 ? strofreal(i) : "") + ".")
+
+`RM' _aa_constant(struct _aa_r scalar s, `RS' level, `RS' c, `RS' h,
+                  `RM' fcoef)
+{
+	/* a constant series (level = 1) or constant differences: the model of   */
+	/* auto.arima() without a search. arima cannot estimate it (sigma = 0),  */
+	/* so that the results are posted by _arimaauto_epost; the mean or the   */
+	/* drift is given (fixed = in R) and not counted as a parameter          */
+	/* returns the criterion, LLF, AIC, SIC and AICc (missing if infinite)   */
+	`RM' fv, fm, Z
+	`RS' s2, ll, sr, k, ns
+	`SS' bn, eq, nm
+	Z  = _aa_regs(s, c)
+	fv = fm = J(1, 0, .)
+	ll = sr = .
+	s.nfix = (c & cols(fcoef) == 1)
+	s.nobs = s.nuse             /* Arima() counts the nonmissing residuals */
+	s2 = _aa_rsig2(s, 0, 0, 0, 0, c, fcoef, h, fv, ll, sr, fm)
+	if (level) {
+		/* forecast.Arima(): the first value, without uncertainty            */
+		fv = J(1, h, 0)
+		fm = J(1, h, select(s.y, s.y :< .)[1])
+	}
+	k  = cols(fcoef) + 1 - s.nfix
+	ns = s.nobs - s.d - s.D * s.m
+	bn  = st_tempname()
+	eq  = _aa_eq(s)
+	/* the regressors first, then the constant of the differenced series     */
+	nm  = (level | s.indv == "" ? "" : s.indv) + (c ? " _cons" : "")
+	st_matrix(bn, ((cols(fcoef) > c ? fcoef[|c+1\cols(fcoef)|] : J(1, 0, .)),
+	               (c ? fcoef[1] * Z[1,1] : J(1, 0, .)),
+	               (sr < . ? sqrt(sr) : 0)))
+	st_matrixcolstripe(bn, ((J(cols(tokens(nm)), 1, s.depv) \ "sigma"),
+	                        (tokens(nm)' \ "_cons")))
+	if (_stata("_arimaauto_epost " + bn + " " + s.touse + " " +
+	           strofreal(ns) + " " + strofreal(ll, "%21.0g") + " " + eq +
+	           " 1 1"))
+		exit(error(498))
+	st_local("rsig2",  strofreal(s2, "%21.0g"))
+	st_local("rfvar",  (h ? invtokens(strofreal(fv, "%21.0g")) : ""))
+	st_local("rfmean", (h ? invtokens(strofreal(fm, "%21.0g")) : ""))
+	st_local("rxb", (cols(fcoef) > c ? invtokens(strofreal(
+	         fcoef[|c+1\cols(fcoef)|], "%21.0g")) : ""))
+	fm = (., ll, -2 * ll + 2 * k, -2 * ll + k * ln(ns),
+	      -2 * ll + 2 * k + 2 * k * (k + 1) / (ns - k - 1))
+	fm[1] = (s.ic == "bic" ? fm[4] : (s.ic == "aic" ? fm[3] : fm[5]))
+	return(fm)
 }
 
 `RS' _aa_newmodel(`RM' R, `RS' p, `RS' q, `RS' P, `RS' Q, `RS' c)
@@ -2379,8 +2894,8 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	real colvector xx, dx, x
 	`RS' bc, n, m, D, d, st, dodiff, maxp, maxq, maxP, maxQ, sp, sq, sP, sQ, p,
 	     q, P, Q, c, k, startk, i, j, nmodels, rc, K, bi, fsig, fok, fconv,
-	     fll, fs2, nocons
-	`RM' fcoef, fv, fr
+	     fll, fs2, nocons, level, constant, own, st1
+	`RM' fcoef, fv, fr, fm
 	s.y     = st_data(., ydata, touse)
 	s.X     = indv != "" ? st_data(., xdata, touse) : J(rows(s.y), 0, .)
 	s.depv  = depv
@@ -2400,23 +2915,36 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	s.invroot = L[5]
 	s.R     = J(0, 12, .)
 	n = s.n = rows(s.y)
+	s.nobs  = sum(s.y :< .)
+	s.nfix  = 0
+	s.na    = s.nobs < n | hasmissing(s.X)
+	s.nuse  = s.nobs
+	if (s.na & s.engine) {
+		errprintf("option stataml and the options of arima need a series " +
+		          "without missing values\n")
+		exit(459)
+	}
 	m = opt[2] ? opt[1] : 1
 	if (m < 1) m = 1
 	m = round(m)
-	if (_aa_isconst(s.y)) {
-		errprintf("the series is constant; no ARIMA model to select\n")
-		exit(459)
-	}
-	maxp = min((L[1], floor(n / 3)))
-	maxq = min((L[2], floor(n / 3)))
-	maxP = min((L[3], floor(n / 3 / m)))
-	maxQ = min((L[4], floor(n / 3 / m)))
-	if (n <= 3) s.ic = "aic"
+	level = _aa_isconst(s.y)
+	if (level) opt[(8,9)] = (0, 0)      /* Arima(x, c(0,0,0)) */
+	maxp = min((L[1], floor(s.nobs / 3)))
+	maxq = min((L[2], floor(s.nobs / 3)))
+	maxP = min((L[3], floor(s.nobs / 3 / m)))
+	maxQ = min((L[4], floor(s.nobs / 3 / m)))
+	if (s.nobs <= 3) s.ic = "aic"
 	/* xx: residuals of the regression on xreg                                */
-	X = s.X
+	X = (level ? J(n, 0, .) : s.X)
 	if (cols(X)) X = select(X, colsum(X :!= X[1,]) :> 0)
 	xx = s.y
-	if (cols(X)) xx = s.y - (J(n, 1, 1), X) * qrsolve((J(n, 1, 1), X), s.y)
+	if (cols(X)) {
+		/* where xreg is missing, the series itself is kept, as in R          */
+		x  = selectindex(s.y :< . :& ! rowmissing(X))
+		if (! rows(x)) error(2000)
+		xx[x] = s.y[x] - (J(rows(x), 1, 1), X[x, .]) *
+		        qrsolve((J(rows(x), 1, 1), X[x, .]), s.y[x])
+	}
 	/* seasonal differences: nsdiffs(xx, test = "seas")                       */
 	T  = J(0, 6, .)
 	tn = J(0, 2, "")
@@ -2432,7 +2960,7 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 		D = 0
 		if (! _aa_isconst(xx) & m < n) {
 			st = _aa_seas(xx, m)
-			dodiff = st > 0.64
+			dodiff = st > 0.64 & st < .   /* missing: no difference */
 			T  = T \ (dodiff, ., st, ., 0.64, .)
 			tn = tn \ (depv, "SEAS")
 			if (dodiff) D = 1
@@ -2441,11 +2969,12 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			if (any(colsum(_aa_diff(X, m, D) :!= _aa_diff(X, m, D)[1,]) :== 0))
 				D--
 		}
+		if (D) if (! any(_aa_diff(xx, m, D) :< .)) D--
 	}
 	dx = D ? _aa_diff(xx, m, D) : xx
 	/* differences: ndiffs(dx, test = "kpss")                                 */
 	if (d >= .) {
-		x = dx
+		x = select(dx, dx :< .)              /* na.omit() */
 		d = 0
 		lab = (D ? "S" + (m != 1 ? strofreal(m) : "") + "." : "") + depv
 		if (! _aa_isconst(x)) {
@@ -2470,15 +2999,17 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			if (any(colsum(_aa_diff(_aa_diff(X, m, D), 1, d) :!=
 			               _aa_diff(_aa_diff(X, m, D), 1, d)[1,]) :== 0)) d--
 		}
+		if (d) if (! any(_aa_diff(dx, 1, d) :< .)) d--
 	}
 	if (d) dx = _aa_diff(dx, 1, d)
 	if (! rows(dx)) {
 		errprintf("not enough data to proceed\n")
 		exit(2001)
 	}
-	if (_aa_isconst(dx)) {
-		errprintf("the differenced series is constant; R fits ARIMA(0,%g,0)" +
-		          " without a search\n", d)
+	constant = _aa_isconst(dx)
+	if (constant & d > 2) {
+		errprintf("the data follow a simple polynomial and are not " +
+		          "suitable for ARIMA modeling\n")
 		exit(459)
 	}
 	if (m > 1) {
@@ -2488,8 +3019,31 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	s.m = m
 	s.d = d
 	s.D = D
+	if (! level & hasmissing(s.X)) {
+		/* arima() filters over an observation with a missing regressor      */
+		s.okx  = ! rowmissing(s.X)
+		s.y    = editvalue(s.y :/ s.okx, ., .)
+		s.X    = editmissing(s.X, 0)
+		s.nuse = sum(s.y :< .)
+	}
 	s.w = _aa_diff(_aa_diff(s.y, m, D), 1, d)
 	s.Z = cols(s.X) ? _aa_diff(_aa_diff(s.X, m, D), 1, d) : J(rows(s.w), 0, .)
+	if (constant) {
+		/* a mean, a drift (d + D = 1) or the regressors, without a search   */
+		if (level) s.X = s.Z = J(rows(s.w), 0, .)
+		c = (level ? ! nocons : (cols(s.X) ? d + D == 0 : d + D == 1))
+		if (cols(s.X)) fcoef = qrsolve(select(_aa_regs(s, c), s.w :< .),
+		                               select(s.w, s.w :< .))'
+		else           fcoef = (c ? mean(s.w) / _aa_regs(s, 1)[1,1] :
+		                        J(1, 0, .))
+		s.approx = 0
+		if (s.trace) printf("\n Constant %s: no search\n\n", level ?
+		                    "series" : "differences")
+		best = (0, 0, 0, 0, c)
+		s.R  = (best, _aa_constant(s, level, c, opt[15], fcoef), ., 0)
+		_aa_results(s, best, T, tn, L, Tname, Mname, Lname, 1)
+		return
+	}
 	/* approximation and its offset                                           */
 	s.approx = opt[6] < . & opt[6] >= 0 ? opt[6] : (n > 150 | m > 12)
 	s.offset = 0
@@ -2498,7 +3052,7 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			/* arima(x, order = c(0, d, 0), seasonal = c(0, D, 0), xreg)      */
 			fok = fsig = 0
 			f   = _aa_rfit(s, 0, 0, 0, 0, d + D == 0, 0, 1, fcoef, fsig, fok)
-			if (fok) s.offset = -2 * f[1] - n * log(fsig)
+			if (fok) s.offset = -2 * f[1] - s.nobs * log(fsig)
 		}
 		else {
 			rc = _aa_run(_aa_cmd(s, 0, 0, 0, 0, d + D == 0), 1)
@@ -2581,6 +3135,7 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			R = R \ (p, q, P, Q, c, f[1])
 			bi = f[1]
 			bc = c
+			st1 = f[2] < . | s.engine
 			f = _aa_fit(s, 0, 0, 0, 0, c, ap)
 			_aa_record(s, 0, 0, 0, 0, c, f, ap)
 			R = R \ (0, 0, 0, 0, c, f[1])
@@ -2672,7 +3227,8 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			                        "stopped at the model limit of %g\n",
 			                        nmodels)
 			best = (p, q, P, Q, bc)
-			if (ap) {
+			/* (as in R, not if the first and all other models have failed)   */
+			if (ap & (bi < . | st1)) {
 				if (s.trace) printf("\n Now re-fitting the best model(s) " +
 				                    "without approximations...\n\n")
 				ord = order((R[,6], (1::rows(R))), (1, 2))
@@ -2708,21 +3264,34 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 			/* without iterations; e(converged) as the BFGS of R            */
 			k      = s.iter
 			s.iter = 0
-			rc = _aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4],
-			     best[5], _aa_from(s, best[1], best[2], best[3], best[4],
-			     best[5], fcoef, 1, fsig)), s.trace < 2)
+			if (fsig > 0)
+				rc = _aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4],
+				     best[5], _aa_from(s, best[1], best[2], best[3], best[4],
+				     best[5], fcoef, 1, fsig)), s.trace < 2)
 			s.iter = k
 			if (rc == 1) exit(error(1))              /* the break key */
 			if (! rc) rc = _stata("_arimaauto_post " +
-			                      strofreal(fconv < . ? fconv : 1), 1)
+			                      strofreal(fconv < . ? fconv : 1) + (s.na ?
+			                      " " + strofreal(s.nuse - d - D * m) : ""), 1)
 		}
 	}
-	if (rc) {
+	own = 0
+	if (rc & ! s.na) {
 		f  = (best[1], best[2], best[3], best[4], s.m, best[1] + best[3] * s.m)
 		b  = _aa_css(s.w, _aa_regs(s, best[5]), f, i, j, k)
 		if ((rc = _aa_ml(s, best[1], best[2], best[3], best[4], best[5],
 		                 _aa_from(s, best[1], best[2], best[3], best[4],
-		                          best[5], b, i, j))))       exit(error(rc))
+		                          best[5], b, i, j)))) {
+			if (rc == 1 | s.engine | ! fok)              exit(error(rc))
+		}
+	}
+	if (rc) {
+		/* arima cannot evaluate the Mata (R) estimates: they are posted     */
+		/* without standard errors                                           */
+		if (! fok) exit(error(rc))
+		if ((rc = _aa_epost(s, best, _aa_from(s, best[1], best[2], best[3],
+		     best[4], best[5], fcoef, 1, fsig), fconv))) exit(error(rc))
+		own = 1
 	}
 	/* report the invertible MA polynomials, as stats::arima does             */
 	b  = _aa_ebarma(s, best[1], best[2], best[3], best[4], mv)
@@ -2734,7 +3303,10 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 		ord = st_matrix("e(b)")
 		lab = st_tempname()
 		st_matrix(lab, X)
-		if (_aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4], best[5],
+		if (own) {
+			if ((rc = _aa_epost(s, best, lab, fconv)))   exit(error(rc))
+		}
+		else if (_aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4], best[5],
 		                    lab), s.trace < 2)) {
 			st_matrix(lab, ord)
 			if ((rc = _aa_run(_aa_cmd(s, best[1], best[2], best[3], best[4],
@@ -2746,15 +3318,24 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	fcoef = _aa_ebcoef(s, best[1], best[2], best[3], best[4], best[5])
 	fll   = fs2 = .
 	st_local("rsig2", strofreal(_aa_rsig2(s, best[1], best[2], best[3],
-	         best[4], best[5], fcoef, opt[15], fv, fll, fs2), "%21.0g"))
+	         best[4], best[5], fcoef, opt[15], fv, fll, fs2, fm), "%21.0g"))
+	if (own) stata("_arimaauto_post " + strofreal(fconv < . ? fconv : 1) +
+	               " " + strofreal(s.nuse - d - D * m) + " " +
+	               strofreal(fll, "%21.0g"))
+	if ((s.na | own) & cols(fm)) {
+		/* with missing values, the means of the filter too                  */
+		st_local("rfmean", invtokens(strofreal(fm, "%21.0g")))
+		st_local("rxb", (cols(s.X) ? invtokens(strofreal(
+		         fcoef[|cols(fcoef)-cols(s.X)+1\cols(fcoef)|], "%21.0g")) : ""))
+	}
 	st_local("rfvar", (cols(fv) ? invtokens(strofreal(fv, "%21.0g")) : ""))
 	/* the selected row of r(models): the scores of the posted e(b) (R's     */
 	/* likelihood), whichever path posted it (Mata, fallback, MA inversion)  */
 	if (fll < .) {
 		k = cols(fcoef) + 1
 		f = (., fll, -2 * fll + 2 * k, ., .)
-		f[4] = f[3] + k * (ln(n - d - D * m) - 2)
-		f[5] = f[3] + 2 * k * (k + 1) / (n - d - D * m - k - 1)
+		f[4] = f[3] + k * (ln(s.nobs - d - D * m) - 2)
+		f[5] = f[3] + 2 * k * (k + 1) / (s.nobs - d - D * m - k - 1)
 		f[1] = (s.ic == "bic" ? f[4] : (s.ic == "aic" ? f[3] : f[5]))
 		bi = selectindex(s.R[,1] :== best[1] :& s.R[,2] :== best[2] :&
 		                 s.R[,3] :== best[3] :& s.R[,4] :== best[4] :&
@@ -2764,10 +3345,23 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	}
 	if (s.trace) printf("\n Best model: %s\n\n", _aa_label(best[1], d, best[2],
 	                    best[3], D, best[4], m, best[5]))
-	/* results                                                                */
+	_aa_results(s, best, T, tn, L, Tname, Mname, Lname, 0)
+}
+
+void _aa_results(struct _aa_r scalar s, `RM' best, `RM' T,
+                 string matrix tn, `RM' L, `SS' Tname, `SS' Mname,
+                 `SS' Lname, `RS' constant)
+{
+	/* the results of the R mode as matrices and locals                      */
+	`RM' R, MS, bi
+	`RS' d, D, m
+	d  = s.d
+	D  = s.D
+	m  = s.m
 	R  = s.R
 	MS = R[,1], J(rows(R), 1, d), R[,2], R[,3], J(rows(R), 1, D), R[,4],
 	     J(rows(R), 1, m), R[,5], R[,11], R[,7], R[,8], R[,9], R[,10]
+	MS = editvalue(MS, mindouble(), .)                    /* -Inf of R */
 	st_matrix(Mname, (MS[,(1,3,4,6,8,10..13)], R[,12]))
 	st_matrixrowstripe(Mname, (J(rows(R), 1, ""), ("Model" :+
 	                   strofreal(1::rows(R)))))
@@ -2779,13 +3373,14 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 		st_matrixcolstripe(Tname, (J(6, 1, ""), ("unit root", "lags", "Stat",
 		                   ("1%", "5%", "10%") :+ " crit")'))
 	}
-	st_matrix(Lname, (L[1..4], s.invroot, ., nmodels, L[8])')
+	st_matrix(Lname, (L[1..4], s.invroot, ., (L[7] < . ? L[7] : 94), L[8])')
 	st_matrixrowstripe(Lname, (J(8, 1, ""), ("AR", "MA", "MAR", "MMA",
 	                   "invroot", "lags", "models", "iterations")'))
 	st_matrixcolstripe(Lname, ("", "value"))
 	bi = selectindex(R[,1] :== best[1] :& R[,2] :== best[2] :&
 	                 R[,3] :== best[3] :& R[,4] :== best[4] :&
 	                 R[,5] :== best[5] :& R[,12] :== 0 :& R[,6] :< .)
+	if (constant) bi = 1                         /* without a likelihood */
 	st_local("bestrow", strofreal(length(bi) ? bi[rows(bi)] : .))
 	st_local("best", "ARIMA(" + invtokens(strofreal((best[1], d, best[2])),
 	         ",") + ")" + (best[3] + D + best[4] ? "(" +
@@ -2799,7 +3394,6 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	st_local("DD", strofreal(D))
 	st_local("mm", strofreal(m))
 }
-
 
 end
 

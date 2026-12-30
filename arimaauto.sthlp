@@ -102,6 +102,9 @@ The second form replays the results of the last {cmd:arimaauto}.
         It is also used when {it:arima_options} are specified.{p_end}
 {synopt :{opt maxo:rder(#)}}With {opt r} and {opt nostepwise}: maximum of
         {it:p}+{it:q}+{it:P}+{it:Q} (default {bf:5}).{p_end}
+{synopt :{opt mis:sing}}With {opt r}: use all periods from the first value of
+        {it:depvar}, as R, also those with missing values at the end; the
+        forecasts begin after them.{p_end}
 
 {syntab:Unit root tests (default mode)}
 {synopt :{opt l:evel(#)}}Confidence level of the tests: {bf:90}, {bf:95} or
@@ -198,7 +201,8 @@ The second form replays the results of the last {cmd:arimaauto}.
 {p 4 6 2}
 The data must be declared as time series with {helpb tsset}; for panel data,
 see {helpb xtarimau}. With {opt r}, the sample must be a contiguous series
-without gaps.{p_end}
+without gaps in time (see {helpb tsfill}); missing values within it are
+allowed.{p_end}
 {p 4 6 2}
 {it:depvar} and {it:indepvars} may contain time-series operators; see
 {help tsvarlist}. {it:depvar} may not be named {cmd:ARMA}, {cmd:ARMA}{it:#}
@@ -390,9 +394,9 @@ their ranking unchanged{p_end}
 
 {phang2}{c -} CSS, then ML with R's transformation of the AR parameters,
 the BFGS of {cmd:optim()} and its numerical gradient and hessian;{p_end}
-{phang2}{c -} the exact likelihood of the differenced series by the Kalman
-filter, with the initial state covariance by the doubling algorithm instead
-of R's {cmd:getQ0()};{p_end}
+{phang2}{c -} the exact likelihood by the Kalman filter, for a model with
+differences with these in the state (kappa = 1e6), and with the initial state
+covariance by the doubling algorithm instead of R's {cmd:getQ0()};{p_end}
 {phang2}{c -} a model is rejected, as in R, if its AR part is non-stationary
 after CSS, if the optimization fails or if a coefficient has a negative
 variance ({cmd:checkarima()});{p_end}
@@ -409,9 +413,6 @@ by {cmd:arima}, so that its results are in {cmd:e()}:
 iterations ({cmd:iterate(0)}), so that {cmd:e(b)} holds R's estimates, and
 {cmd:e(converged)} is set to whether the BFGS converged within
 {opt iterate()};{p_end}
-{phang2}{c -} for a model with differences, the final ML step maximizes R's
-likelihood, with the differences in the state (kappa = 1e6), from the CSS
-estimates, following R's path;{p_end}
 {phang2}{c -} the MA polynomials are reported in invertible form, as R's
 {cmd:arima()} does;{p_end}
 {phang2}{c -} the selected row of {cmd:r(models)} holds R's log likelihood
@@ -720,6 +721,8 @@ In addition, the following is stored in {cmd:r()}:
        non-seasonal models){p_end}
 {synopt:{cmd:r(d)}}number of regular differences (with {opt r}){p_end}
 {synopt:{cmd:r(D)}}number of seasonal differences (with {opt r}){p_end}
+{synopt:{cmd:r(sigma2)}}variance of the residuals as in R (with
+       {opt r}){p_end}
 {synopt:{cmd:r(flevel)}}level of the prediction intervals (with
        {opt forecast()}){p_end}
 
@@ -790,12 +793,15 @@ series;{p_end}
 {phang2}{c -} {it:level(#) cannot be used with the unit root tests} and
 {it:maxlag(0) cannot be used with hegy} (r(198)): the critical values exist
 at 90, 95 and 99 only, and {helpb hegy} needs at least one lag;{p_end}
-{phang2}{c -} {it:option r requires a contiguous series without gaps}
-(r(459)): restrict the sample with {cmd:if} or {cmd:in} or fill the
-gaps;{p_end}
+{phang2}{c -} {it:option r requires a contiguous time series without gaps}
+(r(459)): restrict the sample with {cmd:if} or {cmd:in} or fill the gaps
+({helpb tsfill});{p_end}
+{phang2}{c -} {it:option stataml and the options of arima need a series}
+{it:without missing values} (r(459)): missing values are allowed only in the
+Mata estimation;{p_end}
 {phang2}{c -} {it:weights not allowed with option r} (r(101)) and
 {it:option ... requires option r} (r(198)): weights only in the default
-mode; {opt period()}, {opt approximation()}, {opt maxorder()} and
+mode; {opt period()}, {opt approximation()}, {opt maxorder()}, {opt missing} and
 {opt stataml} only with {opt r};{p_end}
 {phang2}{c -} {it:dependent variable may not be named ...} (r(198)): rename
 a {it:depvar} named {cmd:ARMA}, {cmd:ARMA}{it:#} or {cmd:sigma};{p_end}
@@ -804,9 +810,9 @@ a {it:depvar} named {cmd:ARMA}, {cmd:ARMA}{it:#} or {cmd:sigma};{p_end}
 {it:no ARIMA model able to be estimated} (r(430), R mode): every model
 failed or was rejected by the root check; relax {opt invroot()}, raise
 {opt iterate()} or fix the orders;{p_end}
-{phang2}{c -} {it:the series is constant} and {it:the differenced series is}
-{it:constant} (r(459), R mode): there is no model to select (R fits
-ARIMA(0,{it:d},0) without a search);{p_end}
+{phang2}{c -} {it:the data follow a simple polynomial and are not suitable}
+{it:for ARIMA modeling} (r(459), R mode): the third or a higher difference is
+constant; R stops, too;{p_end}
 {phang2}{c -} {it:option ... not allowed} and other errors of {cmd:arima}
 (r(198)): every native candidate tried rejected the options with r(198).
 Check the option syntax and, for {opt state0()} or {opt p0()}, the matrix
@@ -836,21 +842,41 @@ where R's {cmd:getQ0()} fails near non-stationarity, or where the BFGS path
 ends at another point, can be ranked differently from R's
 trace.{p_end}
 {phang}{c -} {bf:Degenerate series.} With {opt r}, a constant series and a
-series whose differences are constant (e.g. a linear trend) stop with an
-error, whereas R fits ARIMA(0,{it:d},0) without a search.{p_end}
-{phang}{c -} {bf:Missing values.} Missing values at the start or the end of
-the series are left out of the sample. R does so at the start only: with
-missing values at the end, its forecasts begin after them.{p_end}
+series whose differences are constant (e.g. a linear trend) get
+ARIMA(0,{it:d},0)(0,{it:D},0) without a search, as in R. {helpb arima} cannot
+estimate this model, so that {cmd:arimaauto} posts it itself, without standard
+errors; an infinite likelihood or criterion of R is missing in Stata. If
+{it:indepvars} explain {it:depvar} without any error, R stops with a
+singular matrix, and {cmd:arimaauto} returns the exact fit.{p_end}
+{phang}{c -} {bf:Models that arima cannot evaluate.} If {helpb arima} rejects
+the final estimates of the R mode (e.g. {it:insufficient observations}),
+{cmd:arimaauto} posts them itself, without standard errors, and
+{cmd:e(cmd)} is {cmd:arimaauto}: use {opt forecast()}, as {cmd:predict} after
+{cmd:arima} is not available then.{p_end}
+{phang}{c -} {bf:Missing values.} With {opt r}, missing values within the
+series are filtered over, as in R, and so are periods with missing
+{it:indepvars}. Those at the start are left out, and those at the end, too,
+unless {opt missing} is specified: R keeps them, and its forecasts begin after
+them. The default mode leaves out all missing values.{p_end}
+{phang}{c -} {bf:Models close to the limits.} In seasonal models of
+incomplete series, R's optimizer may stop on rounding errors, and a
+candidate is then rejected. In a test of 109 short, constant and incomplete
+series, R selected another model in two; it also changed its own selection
+there when the data were multiplied by 1 + 1e-13.{p_end}
 {phang}{c -} {bf:Restrictions of the R mode.} Weights are not allowed, the
-sample must be a contiguous series without gaps, and the settings of the
-unit root tests are ignored.{p_end}
+sample must be a contiguous series without gaps in time, and the settings of
+the unit root tests are ignored.{p_end}
 {phang}{c -} {bf:Speed.} The default mode estimates every candidate by
-{cmd:arima}, so that its bulk estimation of seasonal models is slow. The R
-mode is 10–35 times faster than {cmd:arima} but slower than R itself (up to
-about 35 times on long series), as Mata is interpreted.{p_end}
+{cmd:arima}, so that its bulk estimation of seasonal models is slow. In a
+test of seven series, the R mode was up to 17 times faster than with
+{opt stataml}, but 4 to 40 times slower than R itself, as Mata is
+interpreted.{p_end}
 {phang}{c -} {bf:Log likelihood in e().} For models with differences,
 {cmd:e(ll)} is that of the differenced series, not R's diffuse likelihood,
-which is in {cmd:r(models)}.{p_end}
+which is in {cmd:r(models)}. {cmd:e(sigma)} is the ML estimate of {cmd:arima};
+the {cmd:sigma2} of R is {cmd:r(sigma2)}. After a seasonal difference, the
+constant in {cmd:e(b)} is that of the differenced series, i.e. the drift of R
+times the period.{p_end}
 
 {marker whatsnew}{...}
 {title:What's new in version 1.3.0}
@@ -864,7 +890,26 @@ Only option {opt r} changes:
 starting model, the stepwise search goes on without a constant, as in
 {cmd:auto.arima()} since {bf:forecast} 9.1.0. Before, the neighbors had a
 constant, so that another model could be selected, mostly for series that
-vary around 0 and for differenced series without a drift.{p_end}
+vary around 0 and for differenced series without a drift;{p_end}
+{p 8 10 2}
+- all candidates with differences are estimated on R's likelihood; before,
+this applied to the selected model only, so that a candidate could be
+rejected that R accepts, and another model selected;{p_end}
+{p 8 10 2}
+- missing values of {it:depvar} and {it:indepvars} within the series are
+allowed, and {opt missing} keeps those at its end, as in R;{p_end}
+{p 8 10 2}
+- models of series with very large values are no longer rejected because of
+the tolerance of a matrix inversion in Mata, which was larger than in R;{p_end}
+{p 8 10 2}
+- {cmd:r(sigma2)} returns the {cmd:sigma2} of R;{p_end}
+{p 8 10 2}
+- a constant series and constant differences get a model, as in R, instead of
+an error;{p_end}
+{p 8 10 2}
+- estimates that {helpb arima} cannot evaluate, mostly of short series, are
+posted without standard errors; the command stopped with the error of
+{cmd:arima}.{p_end}
 
 {title:What's new in version 1.2.0}
 
@@ -1062,3 +1107,4 @@ seasonal unit root hypothesis. {it:Journal of Econometrics} 141: 548–573.
 {phang}
 Schwert, G. W. 1989. Tests for unit roots: A Monte Carlo investigation.
 {it:Journal of Business and Economic Statistics} 7: 147–159.
+{p_end}

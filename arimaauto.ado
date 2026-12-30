@@ -44,6 +44,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		loc rD     `"`r(D)'"'
 		loc rm     `"`r(period)'"'
 		loc flevel `"`r(flevel)'"'
+		loc rsig2  `"`r(sigma2)'"'
 		cap confirm mat r(forecasts)
 		if ! _rc mat `fc' = r(forecasts)
 		syntax [, noMODels]
@@ -59,6 +60,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		if "`rd'"     != "" ret sca d      = `rd'
 		if "`rD'"     != "" ret sca D      = `rD'
 		if "`rm'"     != "" ret sca period = `rm'
+		if "`rsig2'"  != "" ret sca sigma2 = `rsig2'
 		if "`rbest'"  != "" ret sca bestmodel = `rbest'
 		if "`flevel'" != "" ret sca flevel = `flevel'
 		cap ret        mat forecasts = `fc'
@@ -88,7 +90,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 			MAXModels(numlist integer >=1 max=1)							///
 		INVRoot(real -1)													///
 		R PERiod(numlist int max=1 >0) APPROXimation(string)				///
-			MAXOrder(integer -1) STATAml									///
+			MAXOrder(integer -1) STATAml MISsing							///
 		ITERate(int 100) TRACE(int 0) noMODels								///
 		FORecast(integer 0) FLevel(cilevel) *								///
 	]
@@ -119,7 +121,8 @@ program define arimaauto, rclass byable(recall) sortpreserve
 	}
 	loc unit `r(unit1)'
 	/* the estimation sample, with the by-group of the by prefix           */
-	marksample touse
+	if "`r'" == "" marksample touse
+	else           marksample touse, novarlist
 	if "`r'" != "" {
 		/* R mode: auto.arima() of the R package forecast                     */
 		if `maxorder' == -1 loc maxorder 5
@@ -135,7 +138,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 			invroot(`invroot') period(`period')								///
 			approximation(`macval(approximation)') maxorder(`maxorder')		///
 			iterate(`iterate') trace(`trace')								///
-			arimaopts(`macval(options)') `stataml'							///
+			arimaopts(`macval(options)') `stataml' `missing'				///
 			forecast(`forecast')											///
 			ignored(`ignored')
 		loc best    `"`s(best)'"'
@@ -148,6 +151,9 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		loc rbest   `s(bestrow)'
 		loc rsig2   `s(rsig2)'
 		loc rfvar   `s(rfvar)'
+		loc rfmean  `s(rfmean)'
+		loc rxb     `s(rxb)'
+		loc rtmax   `s(rtmax)'
 		loc rmode   "r"
 	}
 	else {
@@ -171,9 +177,10 @@ program define arimaauto, rclass byable(recall) sortpreserve
 				exit 198
 			}
 		}
-		if "`stataml'" != "" | `maxorder' != -1 {
+		if "`stataml'`missing'" != "" | `maxorder' != -1 {
 			di as err "option "												///
-			  cond("`stataml'" != "", "stataml", "maxorder()")				///
+			  cond("`stataml'" != "", "stataml",							///
+			  cond("`missing'" != "", "missing", "maxorder()"))				///
 			  " requires option r"
 			exit 198
 		}
@@ -295,9 +302,11 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		}
 	}
 	// forecasts of the best model (as forecast() of etsauto)
+	loc dvar : word 1 of `varlist'
 	if `forecast' {
 		_arimaauto_forecast `forecast' `flevel' `fc' `rmode' "`rsig2'"		///
-			"`: word 1 of `varlist''" "`rfvar'"
+			"`: word 1 of `varlist''" "`rfvar'" "`rfmean'" "`rxb'"			///
+			"`rtmax'" "`: list varlist - dvar'"
 	}
 	// print output
 	_arimaauto_display `tests' `msp' `vmaxLLF' `vminAIC' `vminSIC'          ///
@@ -312,6 +321,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		ret loc approximation `"`approx'"'
 		ret sca d      = `rd'
 		ret sca D      = `rD'
+		if "`rsig2'" != "" ret sca sigma2 = `rsig2'
 	}
 	if "`rm'" != "" ret sca period = `rm'
 	if "`rbest'" != "" ret sca bestmodel = `rbest'
@@ -361,7 +371,15 @@ program define _arimaauto_display
 		`"`=cond("`icarima'" == "aicc", "AICc", ustrupper("`icarima'"))':"'	///
 		cond("`bestmodel'" != "", " Model `bestmodel'", "")					///
 		cond(`"`best'"' != "", `", `best'"', "")
-	arima
+	if "`e(cmd)'" == "arima" arima
+	else {
+		/* the results posted by arimaauto (see _arimaauto_epost)            */
+		if e(constant) di as txt _n "`e(depvar)' is constant: ARIMA model "	///
+				  "without a search, no standard errors"
+		else           di as txt _n "ARIMA regression: arima cannot "		///
+				  "evaluate the estimates, no standard errors"
+		eret di
+	}
 	cap confirm mat `fc'
 	if ! _rc {
 		di as txt _n "Forecasts (`flevel'% prediction intervals):"
@@ -373,8 +391,41 @@ program define _arimaauto_post, eclass
 	version 16.0
 	/* e(converged) of the final arima (iterate(0)) in the R mode: the      */
 	/* estimates are those of the converged Mata (R) estimation             */
-	args conv
+	args conv nobs ll
 	ereturn scalar converged = `conv'
+	/* missing values: the observations of the undifferenced series less    */
+	/* the differences, as nobs() in R                                      */
+	if "`nobs'" != "" ereturn scalar N = `nobs'
+	/* the log likelihood of estimates posted by _arimaauto_epost           */
+	if "`ll'"   != "" ereturn scalar ll = `ll'
+end
+
+program define _arimaauto_epost, eclass
+	version 16.0
+	/* results without standard errors: a constant series or constant       */
+	/* differences (constant = 1: the model of auto.arima() without a       */
+	/* search) or estimates that arima cannot evaluate                      */
+	args b touse nobs ll depvar conv constant
+	tempname V
+	tempvar es
+	mat `V' = `b'' * `b' * 0
+	qui tsset
+	loc tv `r(timevar)'
+	qui su `tv' if `touse', meanonly
+	loc tmin = r(min)
+	loc tmax = r(max)
+	qui gen byte `es' = `touse'
+	loc sig = `b'[1, colsof(`b')]
+	ereturn post `b' `V', esample(`es') obs(`nobs')
+	ereturn scalar sigma     = `sig'
+	ereturn scalar ll        = `ll'
+	ereturn scalar df_m      = 0
+	ereturn scalar converged = `conv'
+	ereturn scalar constant  = `constant'
+	ereturn scalar tmin      = `tmin'
+	ereturn scalar tmax      = `tmax'
+	ereturn local  depvar    `depvar'
+	ereturn local  cmd       arimaauto
 end
 
 program define _arimaauto_forecast
@@ -389,17 +440,29 @@ program define _arimaauto_forecast
 		sigma^2 is the ML estimate of arima (as predict, mse) or, in the R
 		mode, the ML estimate times N / (N - #coefficients), as auto.arima()
 	*/
-	args h level fc rmode rsig2 depvar rfvar
+	args h level fc rmode rsig2 depvar rfvar rfmean rxb rtmax indv
 	qui tsset
 	loc tv   `r(timevar)'
 	loc dl = r(tdelta)
-	loc tmax = e(tmax)
+	loc tmax = cond("`rfmean'" != "", real("`rtmax'"), e(tmax))
 	loc tend = `tmax' + `h' * `dl'
 	tempvar f
 	preserve
 	qui su `tv', meanonly
 	if r(max) < `tend' {
 		qui tsappend, add(`=round((`tend' - r(max)) / `dl')')
+	}
+	if "`rfmean'" != "" {
+		/* missing values or a constant series: the means of the filter, too  */
+		loc xv
+		if "`rxb'" != "" {
+			tsrevar `indv'
+			loc xv `r(varlist)'
+		}
+		mata: _arimaauto_fcr("`tv'", `tmax', `dl', `h', `level',			///
+			`rsig2', "`fc'", "`rfvar'", "`rfmean'", "`rxb'", "`xv'")
+		restore
+		exit 0
 	}
 	/* the forecasts refer to the dependent variable as specified (x): the  */
 	/* dynamic forecasts of e(depvar) (predict, xb, over all observations:  */
@@ -438,7 +501,7 @@ program define _arimaauto_r, sclass
 		MAXModels(string) INVRoot(real -1) PERiod(numlist)					///
 		APPROXimation(string) MAXOrder(integer 5) ITERate(int 100)			///
 		TRACE(int 0) ARIMAOPTS(string asis) IGNORED(string asis) STATAml	///
-		FORecast(integer 0)]
+		FORecast(integer 0) MISsing]
 	if `"`weight'"' != "" {
 		di as err "weights not allowed with option r"
 		exit 101
@@ -470,19 +533,39 @@ program define _arimaauto_r, sclass
 	loc max  : subinstr loc max  " " ",", all
 	loc mmax : subinstr loc mmax " " ",", all
 	loc maxmodels = cond("`maxmodels'" == "", ".", "`maxmodels'")
-	/* estimation sample: a contiguous series without gaps                    */
-	marksample touse
+	/* estimation sample: a contiguous series, from the first to the last   */
+	/* complete observation; missing values within it are kept, as in R, and, */
+	/* with missing, all periods from the first value of depvar              */
+	marksample touse, novarlist
+	gettoken depv indv : varlist
+	tsrevar `depv'
+	loc ydata `r(varlist)'
+	loc xdata
+	if trim("`indv'") != "" {
+		tsrevar `indv'
+		loc xdata `r(varlist)'
+	}
 	qui tsset
 	loc tv `r(timevar)'
 	loc dl = r(tdelta)
 	loc unit `r(unit1)'
+	markout `touse' `tv'
+	tempvar full
+	qui gen byte `full' = `touse' & `ydata' < .
+	if "`xdata'" != "" markout `full' `xdata'
+	qui count if `full'
+	if r(N) == 0 error 2000
+	if "`missing'" != "" qui replace `full' = `touse' & `ydata' < .
+	qui su `tv' if `full', meanonly
+	qui replace `touse' = 0 if `tv' < r(min)
+	if "`missing'" == "" qui replace `touse' = 0 if `tv' > r(max)
 	qui count if `touse'
 	loc N = r(N)
-	if `N' == 0 error 2000
 	qui su `tv' if `touse', meanonly
+	loc rtmax = r(max)
 	if round((r(max) - r(min)) / `dl') + 1 != `N' {
-		di as err "option r requires a contiguous series without gaps or "  ///
-		          "missing values"
+		di as err "option r requires a contiguous time series without "		///
+				  "gaps; see tsfill"
 		exit 459
 	}
 	/* seasonal period: the frequency() of a ts in R                          */
@@ -510,14 +593,6 @@ program define _arimaauto_r, sclass
 		loc sQ `3'
 		loc period `4'
 	}
-	gettoken depv indv : varlist
-	tsrevar `depv'
-	loc ydata `r(varlist)'
-	loc xdata
-	if trim("`indv'") != "" {
-		tsrevar `indv'
-		loc xdata `r(varlist)'
-	}
 	mata: _arimaauto_r("`depv'", "`indv'", "`ydata'", "`xdata'",            ///
 		"`touse'", "", st_local("arimaopts"), "`ic'",                       ///
 		(`period', "`seasonal'" == "", "`stationary'" == "",                ///
@@ -535,6 +610,9 @@ program define _arimaauto_r, sclass
 	sret loc bestrow `bestrow'
 	sret loc rsig2   `rsig2'
 	sret loc rfvar   `rfvar'
+	sret loc rfmean  `rfmean'
+	sret loc rxb     `rxb'
+	sret loc rtmax   `rtmax'
 end
 
 version 16.0
@@ -581,6 +659,40 @@ real rowvector _arimaauto_dlags(string scalar ops)
 		if (op == "S") lags = lags, n
 	}
 	return(lags)
+}
+
+void _arimaauto_fcr(string scalar tv, real scalar tmax, real scalar dl,
+                    real scalar h, real scalar level, real scalar sig2,
+                    string scalar fname, string scalar rfvar,
+                    string scalar rfmean, string scalar rxb,
+                    string scalar xv)
+{
+	/* forecasts from the filter of the Mata estimation: missing values or  */
+	/* a constant series                                                      */
+	real rowvector v, sd
+	real colvector t, k
+	real matrix    X
+	real scalar    i, z
+	v  = strtoreal(tokens(rfmean))
+	sd = sqrt(sig2 * strtoreal(tokens(rfvar)))
+	if (rxb != "") {
+		t = st_data(., tv)
+		X = st_data(., tokens(xv))
+		for (i = 1; i <= h; i++) {
+			k = selectindex(abs(t :- (tmax + i * dl)) :< dl / 2)
+			v[i] = (length(k) ? v[i] + X[k[1], .] * strtoreal(tokens(rxb))' : .)
+		}
+	}
+	if (hasmissing(v)) {
+		errprintf("forecast(): forecasts could not be computed; the " +
+		          "indepvars must be nonmissing in the forecast periods\n")
+		exit(498)
+	}
+	z = invnormal(0.5 + level / 200)
+	st_matrix(fname, ((1..h)', (tmax :+ (1..h) * dl)', v', (v - z * sd)',
+	                  (v + z * sd)'))
+	st_matrixcolstripe(fname, (J(5, 1, ""),
+	                   ("step", "time", "mean", "lower", "upper")'))
 }
 
 void _arimaauto_ops(string scalar depvar)
