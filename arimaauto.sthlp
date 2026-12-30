@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.2.0  09dec2026}{...}
+{* *! version 1.3.0  30dec2026}{...}
 {vieweralsosee "[TS] arima" "mansection TS arima"}{...}
 {vieweralsosee "[TS] arima postestimation" "help arima postestimation"}{...}
 {vieweralsosee "" "--"}{...}
@@ -85,7 +85,7 @@ The second form replays the results of the last {cmd:arimaauto}.
 
 {syntab:R mode}
 {synopt :{opt r}}Replicate {cmd:auto.arima()} of the R package
-        {bf:forecast} (version 9.0) with its default arguments instead of the
+        {bf:forecast} (version 9.1.0) with its default arguments instead of the
         Stata-adjusted algorithm; see
         {help arimaauto##rmode:R mode}.{p_end}
 {synopt :{opt per:iod(#)}}With {opt r}: the seasonal period, R's
@@ -232,7 +232,7 @@ and the unit root tests in {cmd:r(tests)}, consistent with the output of
 KPSS tests ({it:d}) and the HEGY test ({it:D}), and the model is selected by
 the LLF, AIC, SIC or AICc;{p_end}
 {phang2}{c -} the {bf:R mode} (option {opt r}), which replicates
-{cmd:auto.arima()} of the R package {bf:forecast} (version 9.0) with its
+{cmd:auto.arima()} of the R package {bf:forecast} (version 9.1.0) with its
 default arguments: the seasonal strength of an STL decomposition ({it:D}),
 the KPSS test ({it:d}), the AICc, R's stepwise search and R's estimation,
 all computed in Mata.{p_end}
@@ -243,6 +243,12 @@ The selection engine of the default mode is the Mata class
 inheritance; see {help arimaauto##remarks:Remarks}. The exponential
 smoothing sister program is {helpb etsauto}, and the panel wrapper is
 {helpb xtarimau}.
+
+{pstd}
+{bf:Version of the R package forecast.} Option {opt r} of {cmd:arimaauto}
+1.3.0 corresponds to {cmd:auto.arima()} of {bf:forecast} 9.1.0 (CRAN,
+December 10, 2026); version 1.2.0 of {cmd:arimaauto} corresponded to
+{bf:forecast} 9.0.x.
 
 {marker methods}{...}
 {title:Methods}
@@ -336,8 +342,8 @@ or by {opt maxlag()}.
 {marker rmode}{...}
 {pstd}
 {bf:R mode.} With option {opt r}, {cmd:arimaauto} follows
-{cmd:auto.arima()} with its default arguments. The default mode is unchanged.
-The differences are:
+{cmd:auto.arima()} of {bf:forecast} 9.1.0 (December 10, 2026) with its default
+arguments. The default mode is unchanged. The differences are:
 
 {p2colset 9 32 34 2}{...}
 {p2col:{it:step}}{it:default mode} / {it:option r}{p_end}
@@ -355,7 +361,8 @@ and off in the search / allowed only if {it:d} + {it:D} ≤ 1 (a drift if
 {it:d} + {it:D} = 1), switched on and off in the search{p_end}
 {p2col:starting models}four models / ARIMA(2,{it:d},2)(1,{it:D},1),
 (0,{it:d},0)(0,{it:D},0), (1,{it:d},0)(1,{it:D},0), (0,{it:d},1)(0,{it:D},1)
-and (0,{it:d},0)(0,{it:D},0) without a constant{p_end}
+and (0,{it:d},0)(0,{it:D},0) without a constant; if the last one is the best,
+the search goes on without a constant{p_end}
 {p2col:search}all neighbors of the best model / R's sequence of neighbors,
 moving to the first improvement, at most 94 models{p_end}
 {p2col:{opt maxmodels()}}all estimated models / as R's {cmd:nmodels}: the
@@ -468,7 +475,7 @@ another r-class command replaces {cmd:r()}.
 
 {pstd}
 {bf:Agreement with R.} With option {opt r}, {cmd:arimaauto} selects the same
-model as {cmd:forecast::auto.arima()} (forecast 9.0.2) on the R datasets
+model as {cmd:forecast::auto.arima()} (forecast 9.1.0) on the R datasets
 AirPassengers, log(AirPassengers), UKgas, lynx, USAccDeaths, WWWusage,
 nottem, sunspot.year, austres, ldeaths, uspop, Nile, LakeHuron, co2,
 JohnsonJohnson, nhtemp, BJsales, wineind and woolyrnq and on a regression
@@ -548,7 +555,7 @@ Examples 1 to 4 use the default mode, which is specific to Stata and needs
 {helpb hegy} and {helpb kpss} (see Requirements above).
 Examples 5 to 7 use option {opt r}; the lines {cmd:* in R:} show the call of
 {cmd:auto.arima()} that gives the same model, and the comments below them
-the result of R ({bf:forecast} 9.0.2) and of {cmd:arimaauto}.
+the result of R ({bf:forecast} 9.1.0) and of {cmd:arimaauto}.
 
         * Example 1: annual data, default mode
         * sample (life expectancy in the U.S., 1900-1999)
@@ -828,9 +835,12 @@ up to R's own convergence precision (about 1e-4 in flat directions). A model
 where R's {cmd:getQ0()} fails near non-stationarity, or where the BFGS path
 ends at another point, can be ranked differently from R's
 trace.{p_end}
-{phang}{c -} {bf:Degenerate series.} With {opt r}, a series whose
-differences are constant (e.g. a linear trend) stops with an error, whereas
-R fits ARIMA(0,{it:d},0) without a search.{p_end}
+{phang}{c -} {bf:Degenerate series.} With {opt r}, a constant series and a
+series whose differences are constant (e.g. a linear trend) stop with an
+error, whereas R fits ARIMA(0,{it:d},0) without a search.{p_end}
+{phang}{c -} {bf:Missing values.} Missing values at the start or the end of
+the series are left out of the sample. R does so at the start only: with
+missing values at the end, its forecasts begin after them.{p_end}
 {phang}{c -} {bf:Restrictions of the R mode.} Weights are not allowed, the
 sample must be a contiguous series without gaps, and the settings of the
 unit root tests are ignored.{p_end}
@@ -843,6 +853,19 @@ about 35 times on long series), as Mata is interpreted.{p_end}
 which is in {cmd:r(models)}.{p_end}
 
 {marker whatsnew}{...}
+{title:What's new in version 1.3.0}
+
+{pstd}
+Version 1.3.0 corresponds to {bf:forecast} 9.1.0 (version 1.2.0 to 9.0.x).
+Only option {opt r} changes:
+
+{p 8 10 2}
+- if the model ARIMA(0,{it:d},0)(0,{it:D},0) without a constant is the best
+starting model, the stepwise search goes on without a constant, as in
+{cmd:auto.arima()} since {bf:forecast} 9.1.0. Before, the neighbors had a
+constant, so that another model could be selected, mostly for series that
+vary around 0 and for differenced series without a drift.{p_end}
+
 {title:What's new in version 1.2.0}
 
 {pstd}
@@ -981,7 +1004,7 @@ and {helpb hegy}, fixes in the Mata code.{p_end}
 {break}{browse "mailto:ilya.bolotov@vse.cz":ilya.bolotov@vse.cz}
 
 {pstd}
-The R mode of version 1.2.0 was prepared with the assistance of Claude
+The R mode (versions 1.2.0 and 1.3.0) was prepared with the assistance of Claude
 (Anthropic), an AI assistant.
 
 {pstd}

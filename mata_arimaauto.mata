@@ -1,4 +1,4 @@
-* version 1.2.0  09dec2026
+* version 1.3.0  30dec2026
 
 version 16.0
 clear all
@@ -298,20 +298,20 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 `VV' ARIMAAuto::new()                                              /* public  */
 {
 	/*
-		                                                                        
-		(void) new()                                                            
-		                                                                        
-		class constructor: default order and values of member variables         
-		L, T (optional) and MS should be declared last!                         
+
+		(void) new()
+
+		class constructor: default order and values of member variables
+		L, T (optional) and MS should be declared last!
 	*/
 	`SS' rc
 	rc = st_tempname()
 
-	// produce error 1 on any _rc caused by pressing the break key              
+	// produce error 1 on any _rc caused by pressing the break key
 	(void) _stata("`version' loc " + rc + " = _rc", 1)
 	if (strtoreal(st_local(rc)) == 1)                           exit(error(  1))
 
-	// default values of member variables                                       
+	// default values of member variables
 	/* default IC, lag selection MODE  and confidence LEVEL                   */
 	this.level   = /* restricted by critical values in HEGY test   */ c("level")
 	this.mode    = /* lag selection for HEGY, DFGLS and KPSS tests */ "maic"
@@ -327,34 +327,34 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	this.f_sw    = /* stepwise traversing of the model space       */ 1
 	this.f_t     = /* display output from hegy, kpss and arima     */ 0
 	/* default HK algorithm LIMITS and MAXIMUM VALUES (1 x 8)                 */
-	this.L       = (                                                            
-		/* limit of #p in arima(#p,#d,#q)                          */ 5,        
-		/* limit of #q in arima(#p,#d,#q)                          */ 5,        
-		/* limit of #P in sarima(#P,#D,#Q,#s)                      */ 2,        
-		/* limit of #Q in sarima(#P,#D,#Q,#s)                      */ 2,        
-		/* limit of inverse characteristic roots                   */ 1/1.001,  
-		/* maximum lag order to be used in unit root tests         */ .,        
-		/* maximum number of models (rows) in the MODEL SPACE      */ .,        
-		/* maximum number of iterations                            */ 100       
+	this.L       = (
+		/* limit of #p in arima(#p,#d,#q)                          */ 5,
+		/* limit of #q in arima(#p,#d,#q)                          */ 5,
+		/* limit of #P in sarima(#P,#D,#Q,#s)                      */ 2,
+		/* limit of #Q in sarima(#P,#D,#Q,#s)                      */ 2,
+		/* limit of inverse characteristic roots                   */ 1/1.001,
+		/* maximum lag order to be used in unit root tests         */ .,
+		/* maximum number of models (rows) in the MODEL SPACE      */ .,
+		/* maximum number of iterations                            */ 100
 	)
 	/* default statistics of the unit root TESTS (. x 6)                      */
 	this. T      =                                                    J(0,6,.)
 	/* default HK algorithm base (4 x 4) for the MODEL SPACE (. x 13)         */
-	this.MS      = (                                                            
-		/* ARIMA(2,d,2) and ARIMA(2,d,2)(1,D,1)                    */ 2,2,1,1\  
-		/* ARIMA(0,d,0) and ARIMA(0,d,0)(0,D,0)                    */ 0,0,0,0\  
-		/* ARIMA(1,d,0) and ARIMA(1,d,0)(1,D,0)                    */ 1,0,1,0\  
-		/* ARIMA(0,d,1) and ARIMA(0,d,1)(0,D,1)                    */ 0,1,0,1   
+	this.MS      = (
+		/* ARIMA(2,d,2) and ARIMA(2,d,2)(1,D,1)                    */ 2,2,1,1\
+		/* ARIMA(0,d,0) and ARIMA(0,d,0)(0,D,0)                    */ 0,0,0,0\
+		/* ARIMA(1,d,0) and ARIMA(1,d,0)(1,D,0)                    */ 1,0,1,0\
+		/* ARIMA(0,d,1) and ARIMA(0,d,1)(0,D,1)                    */ 0,1,0,1
 	)
 }
 
 `VV' ARIMAAuto::start()                                            /* public  */
 {
 	/*
-		                                                                        
-		(void) start()                                                          
-		                                                                        
-		                                                                        
+
+		(void) start()
+
+
 		returns: N/A, updates: MS in the associative array              (. x 13)
 	*/
 	`RM' ms, c, i, j, k
@@ -367,7 +367,7 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	/* noconstant: the constant is not switched on in the search            */
 	nc = _aa_hasnocons(exists("o_arima") ? get("o_arima") : "")
 
-	// general configuration                                                    
+	// general configuration
 	if (exists("varlist")) varlist = get("varlist")                /* varlist */
 	else {
 		errprintf("Error: results of arima not found\n")
@@ -381,15 +381,16 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	/* condition and the range of the user                                   */
 	tmp     = (exists("ifin") ? strtrim(get("ifin")) : "")
 	ifin    = "if \`touse'"
-	if (regexm(tmp, "^in +(.+)$"))               ifin = ifin + " in " + regexs(1)
-	else if (regexm(tmp, "^if +(.+) +in +(.+)$")) ifin = ifin + " & (" +
-	                                              regexs(1) + ") in " + regexs(2)
+	if (regexm(tmp, "^in +(.+)$"))
+		ifin = ifin + " in " + regexs(1)
+	else if (regexm(tmp, "^if +(.+) +in +(.+)$"))
+		ifin = ifin + " & (" + regexs(1) + ") in " + regexs(2)
 	else if (regexm(tmp, "^if +(.+)$"))          ifin = ifin + " & (" +
 	                                              regexs(1) + ")"
 	iw      = exists("iw")   ? get("iw")   : ""
 	c       = (ic:==("llf", "aic","sic","aicc")) * (10::13)
 
-	// recursive estimation                                                     
+	// recursive estimation
 	ms = MS                                          /* current model space   */
 	MS = J(0,cols(MS),.)                             /* final model space     */
 	k  = 0
@@ -408,20 +409,20 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	do {
 		/* ARIMA for all IC == . where inverse characteristic roots ≤ L[#]    */
 		for(j = 1; j <= rows(ms); j++) {
-			// skip models tried in an earlier step                             
+			// skip models tried in an earlier step
 			if (rows(tried)) if (anyof(rowsum(tried:==ms[j,1..8]), 8))  continue
-			// stop at the model limit                                          
+			// stop at the model limit
 			if (attempts >= L[7]) {
 				full = 1
 				break
 			}
-			// // produce error 1 on any _rc caused by pressing the break key   
+			// // produce error 1 on any _rc caused by pressing the break key
 			(void) _stata("`version' loc " + rc + " = _rc", 1)
 			if ((tmp=strtoreal(st_local(rc))) == 1)             exit(error(  1))
-			// estimate a [S]ARIMA[X] model                                     
+			// estimate a [S]ARIMA[X] model
 			cmd = "`version' arima " + varlist + " " + ifin + " " + iw +
 			       ", arima("+invtokens(strofreal(ms[j,1..3]))+") "            +
-			(f_s ? " sarima("+invtokens(strofreal(ms[j,4..7]))+") "             
+			(f_s ? " sarima("+invtokens(strofreal(ms[j,4..7]))+") "
 			     : "") + (! ms[j,8] ? "noconst " : "")                         +
 			       "iter("+strofreal(L[8])+") " + o_arima
 			attempts++
@@ -430,22 +431,22 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 			(void) _aa_note_rc(errors, cmd, tmp)
 			if (tmp) continue
 			if (! st_numscalar("e(converged)"))                        continue
-			// store its inverse characteristic roots                           
+			// store its inverse characteristic roots
 			if (_stata("`version' cap estat aroots, nogra", 1))        continue
 			if (sum(st_matrix("r(Modulus_ar)") :> L[5])                       +
 			    sum(st_matrix("r(Modulus_ma)") :> L[5]))               continue
-			ms[j,9]      = max((max(st_matrix("r(Modulus_ar)")),                
+			ms[j,9]      = max((max(st_matrix("r(Modulus_ar)")),
 				                max(st_matrix("r(Modulus_ma)"))))
-			// store its LLF and IC                                             
+			// store its LLF and IC
 			if (_stata("`version' cap estat ic", 1))                   continue
 			if (anyof(st_matrix("r(S)")[(3,5,6)]:==., 1))              continue
 			ms[j,10..12] = st_matrix("r(S)")[(3,5,6)]
-			ms[j,13]     = ms[j,11] + 2 * st_matrix("r(S)")[4]                    *
-			               (st_matrix("r(S)")[4] + 1)                             /
+			ms[j,13]     = ms[j,11] + 2 * st_matrix("r(S)")[4]                 *
+			               (st_matrix("r(S)")[4] + 1)                          /
 			               (st_matrix("r(S)")[1] - st_matrix("r(S)")[4] - 1)
-			// store the model itself                                           
+			// store the model itself
 			MS = MS\ms[j,]
-			// print message                                                    
+			// print message
 			if (! f_t) printf("Model" + strofreal(++k) + ": ARIMA"             +
 			       "(" + invtokens(strofreal(ms[j,1..3]), ",") + ")"           +
 			(f_s ? "(" + invtokens(strofreal(ms[j,4..7]), ",") + ")" : "")     +
@@ -474,11 +475,11 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		imp = i[,c] < ic0 & ! full                   /* IC improved?          */
 		ic0 = i[,c]
 		if (f_sw) {
-			ms = abs((J(1,7,0),(nc ? 0 : -1),J(1,cols(i)-8,.)) + i)\(                      
-				(((1,0,0,0,0,0\-1,0,0,0,0,0\0,0,1,0,0,0\0,0,-1,0,0,0)\          
-				  (1,0,1,0,0,0\-1,0,-1,0,0,0)\                                  
-				  (f_s ? (0,0,0,1,0,0\0,0,0,-1,0,0\0,0,0,0,0,1\0,0,0,0,0,-1)\   
-				         (0,0,0,1,0,1\0,0,0,-1,0,-1) : J(0,6,.))                
+			ms = abs((J(1,7,0),(nc ? 0 : -1),J(1,cols(i)-8,.)) + i)\(
+				(((1,0,0,0,0,0\-1,0,0,0,0,0\0,0,1,0,0,0\0,0,-1,0,0,0)\
+				  (1,0,1,0,0,0\-1,0,-1,0,0,0)\
+				  (f_s ? (0,0,0,1,0,0\0,0,0,-1,0,0\0,0,0,0,0,1\0,0,0,0,0,-1)\
+				         (0,0,0,1,0,1\0,0,0,-1,0,-1) : J(0,6,.))
 				 ),J(f_s?12:6,7,0)):+(J(f_s?12:6,1,1)#(i[1..8],J(1,5,.))))
 			for(j = 2; j <= rows(ms); j++) {         /* limit #p-#Q: <0,L[#]> */
 				ms[j,1] = (tmp=ms[j,1]) < 0 ? 0 : (tmp > L[1] ? L[1] : tmp)
@@ -491,32 +492,32 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	} while(f_sw & imp)
 	if (full & f_sw) printf("{txt}note: the stepwise search was stopped at " +
 	                        "the model limit of %g\n", L[7])
-	// final estimation                                                         
+	// final estimation
 	ms = sort(MS, c)[1,]                             /* min IC: MS[1,.]       */
 	if ((tmp=_stata("`version' arima " + varlist + " " + ifin + " " + iw       +
 	                ", arima("+invtokens(strofreal(ms[1..3]))+") "             +
 	         (f_s ? " sarima("+invtokens(strofreal(ms[4..7]))+") " : "")       +
 	     (! ms[8] ? " noconst "                                    : "")       +
-	                "iter(" + strofreal(L[8]) + ") " + o_arima, 1, 1)))      ///
+	                "iter(" + strofreal(L[8]) + ") " + o_arima, 1, 1)))     ///
 	                                                            exit(error(tmp))
 
-	// update MS in the associative array                                       
+	// update MS in the associative array
 	super.put("MS", MS)
 }
 
 `VV' ARIMAAuto::put(`SS' key, `TM' val)                            /* public  */
 {
 	/*
-		                                                                        
-		(void) put(key, val)                                                    
-		           ---  ---                                                     
+
+		(void) put(key, val)
+		           ---  ---
 		key: *                                                    string (1 x 1)
 		val: depvar, ifin, iw, o_*, mode, ic                      string (1 x 1)
 		     f_*, level                                           real   (1 x 1)
 		     L                                                    string (1 x 5)
 		     T (optional)                                         real   (. x 4)
 		     MS                                                   string (1 x 2)
-		                                                                        
+
 		returns: N/A, updates: * in the associative array                (. x .)
 	*/
 	`RS' s, D, d, c, i, lag, k, r0
@@ -526,8 +527,8 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	`TM' tmp
 	string rowvector uv
 
-	// general configuration: the value being put is checked, the stored    
-	// values otherwise                                                     
+	// general configuration: the value being put is checked, the stored
+	// values otherwise
 	level = exists("level") & (tmp=get("level")) != . ? tmp : this.level
 	if (key == "level") level = val < . ? val : this.level
 	/* 90, 95 or 99 is required only when a unit root test runs, see      */
@@ -552,14 +553,14 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 	}
 	super.put("ic", ic)
 
-	// all variables except L, T and MS                                         
+	// all variables except L, T and MS
 	if (! anyof(key:==("MS","L"), 1)) super.put(key, val)
 
-	// L                                                                        
+	// L
 	if (key == "L") {
 		/* specific configuration                                             */
 		if (((tmp=length(tokens(val[1]))) & tmp != 2)                          |
-		    ((tmp=length(tokens(val[2]))) & tmp != 2)) {                        
+		    ((tmp=length(tokens(val[2]))) & tmp != 2)) {
 			errprintf("Error: " + (length(tokens(val[1])) ? "max() " : "")     +
 			                     (length(tokens(val[2])) ? "mmax() " : "")     +
 			          "invalid -- invalid numlist has too few elements\n")
@@ -572,11 +573,11 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		super.put("L",  L )
 	}
 
-	// T and MS                                                                 
+	// T and MS
 	if (key == "MS") {
 		/* specific configuration                                             */
 		if (((tmp=length(tokens(val[1]))) & tmp != 3)                          |
-		    ((tmp=length(tokens(val[2]))) & tmp != 4)) {                        
+		    ((tmp=length(tokens(val[2]))) & tmp != 4)) {
 			errprintf("Error: " + (length(tokens(val[1])) ? "arima() " : "")   +
 			                     (length(tokens(val[2])) ? "sarima() " : "")   +
 			          "invalid -- invalid numlist has too few elements\n")
@@ -589,17 +590,17 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		}
 		ifin    = exists("ifin")    ? get("ifin")               : ""
 		/* AssociativeArray -> member variables                               */
-		o_hegy  = exists("o_hegy")  ? _aa_droptok(get("o_hegy"),                
-		                              "^(g(ls?)?|maxl(ag?)?\(.*\)|"             +
+		o_hegy  = exists("o_hegy")  ? _aa_droptok(get("o_hegy"),
+		                              "^(g(ls?)?|maxl(ag?)?\(.*\)|"            +
 		                              "m(o(de?)?)?\(.*\))$") : this.o_hegy
 		                              /* ignored: Gls, Mode(), MAXLag();      */
 		                              /* noGls is kept and read below         */
 		/* the options set by arimaauto are removed as whole top-level      */
 		/* options, so that e.g. a label "ar(1) noise" in mlopts() is kept   */
-		if (exists("o_dfgls")) o_dfgls = _aa_droptok(get("o_dfgls"), 
+		if (exists("o_dfgls")) o_dfgls = _aa_droptok(get("o_dfgls"),
 		                              "^m(a(x(l(ag?)?)?)?)?\(.*\)$")
 		                              /* ignored: Maxlag() (m() to maxlag())  */
-		if (exists("o_kpss"))  o_kpss  = _aa_droptok(get("o_kpss"),  
+		if (exists("o_kpss"))  o_kpss  = _aa_droptok(get("o_kpss"),
 		                              "^m(a(x(l(ag?)?)?)?)?\(.*\)$")
 		                              /* ignored: Maxlag() (m() to maxlag())  */
 		if (exists("o_arima")) o_arima = _aa_droparma(get("o_arima"))
@@ -622,19 +623,19 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		/* seasonal period and difference, #s and #D in sarima(#P,#D,#Q,#s)   */
 		s = D = 0
 		if (f_s & ! length(tokens(val[2]))) {
-			// estimate #s, disable seasonal models for yearly data             
+			// estimate #s, disable seasonal models for yearly data
 			if ((tmp=_stata("`version' cap tsset", 1)))    exit(error(tmp))
 			/* the key f_s keeps the user's setting; the effective one is */
 			/* f_se, so that an object used again tests seasonality again */
 			f_s = s = (st_global("r(unit1)"):==("q","m")) * (4\12)
-			// estimate #D if #s > 0                                            
+			// estimate #D if #s > 0
 			if (f_i & s) {
 				_aa_testcheck(varlist, ifin, level)
 				/* hegy needs at least one lag                                */
 				if (L[6] == 0) {
-					errprintf("maxlag(0) cannot be used with hegy, which needs " +
-					          "at least one lag\n")
-					errprintf("specify maxlag(1) or more, or sarima(), "        +
+					errprintf("maxlag(0) cannot be used with hegy, which " +
+					          "needs at least one lag\n")
+					errprintf("specify maxlag(1) or more, or sarima(), "       +
 					          "noseasonal or stationary\n")
 					exit(198)
 				}
@@ -659,7 +660,7 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 				(void) _stata("capture matrix drop cv", 1)
 				(void) _stata("capture matrix rename " + cvn + " cv", 1)
 				if (tmp)                                        exit(error(tmp))
-				if (k >= .)                                                     
+				if (k >= .)
 					_aa_nostat("hegy", "sarima(), noseasonal or stationary")
 				hc = get_cv_seas(s, (g ? "g " : "") + oh)
 				if (rows(hc) < 2 | cols(hc) != 3) {
@@ -670,18 +671,18 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 					errprintf("hegy returned no critical values\n")
 					exit(2001)
 				}
-				T = T\((                                                        
+				T = T\((
 					.,                               /* seasonal unit root    */
 					.,                               /* number of lags        */
-					k),                                                         
+					k),
 					hc[2,])
 				/* the row just added (a T put before is kept above it)      */
 				if (T[rows(T),3] > T[rows(T),_aa_cvcol(level)]) D = 1
 				/* H0: seasonal unit root, t_S/2 > t_cv                       */
 			} else if (f_i & st_global("r(unit1)") != ".") {
-				errprintf(                                                      
+				errprintf(
 					"hegy must be used with monthly or quarterly data\n"       +
-					"please re-tsset the data or add a sarima() option\n"       
+					"please re-tsset the data or add a sarima() option\n"
 				)
 				exit(198)
 			}
@@ -695,16 +696,16 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		d = 0
 		if (f_i & ! length(tokens(val[1]))) {
 			_aa_testcheck(varlist, ifin, level)
-			/* the lag selected by dfgls: maic -> r(maiclag), bic -> r(siclag) */
-			/* and seq (Ng-Perron's sequential t) -> r(optlag)                 */
-			lagname = "r(" + ("maiclag", "siclag", "optlag")[                  
+			/* the lag selected by dfgls: maic -> r(maiclag), bic -> r(siclag)*/
+			/* and seq (Ng-Perron's sequential t) -> r(optlag)                */
+			lagname = "r(" + ("maiclag", "siclag", "optlag")[
 			          selectindex(mode :== ("maic", "bic", "seq"))] + ")"
 			/* the regular tests use the seasonally differenced series,  */
 			/* S_s applied D times (none if D = 0), as R's ndiffs()      */
 			sd = D & s ? (D * ("S" + strofreal(s) + ".")) : ""
 			d--
 			do {
-				// estimate #d recursively                                      
+				// estimate #d recursively
 				d++
 				cmd = "`version' dfgls D" + strofreal(d) + "." + sd + varlist  +
 				      " " + ifin + ", "
@@ -721,20 +722,20 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 				}
 				/* tau and its critical values at 1%, 5% and 10%              */
 				stat = J(1, 4, .)
-				if (lag == 0) stat = (_aa_rscalar("r(dft0)"),                   
-				                      _aa_rscalar("r(cv_1)"),                   
-				                      _aa_rscalar("r(cv_5)"),                   
+				if (lag == 0) stat = (_aa_rscalar("r(dft0)"),
+				                      _aa_rscalar("r(cv_1)"),
+				                      _aa_rscalar("r(cv_5)"),
 				                      _aa_rscalar("r(cv_10)"))
 				else if (lag >= 1 & lag < .) {
 					cv = st_matrix("r(cvalues)")
 					if (cols(cv) == 5) {
-						if (length(tmp=selectindex(cv[,1] :== lag)))            
+						if (length(tmp=selectindex(cv[,1] :== lag)))
 							stat = cv[tmp[1],2..5]
 					}
 				}
-				if (lag >= . | missing(stat)) _aa_nostat("dfgls",              
+				if (lag >= . | missing(stat)) _aa_nostat("dfgls",
 				                                    "arima() or stationary")
-				T = T\((                                                        
+				T = T\((
 					.,                               /* unit root             */
 					lag                              /* number of lags        */
 				), stat)
@@ -743,16 +744,16 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 				    " " + ifin + ", "                                          +
 				    "maxl("+strofreal(lag)+") "                                +
 				    o_kpss, 1-(f_t>0), 1)))                     exit(error(tmp))
-				if ((k=_aa_rscalar("r(kpss" + strofreal(lag) + ")")) >= .)     
+				if ((k=_aa_rscalar("r(kpss" + strofreal(lag) + ")")) >= .)
 					_aa_nostat("kpss", "arima() or stationary")
-				T = T\((                                                        
+				T = T\((
 					.,                               /* unit root             */
 					lag,                             /* number of lags        */
-					k                                                           
-				),(! regexm(o_kpss, "^not| not") ? (0.216,0.146,0.119) :        
+					k
+				),(! regexm(o_kpss, "^not| not") ? (0.216,0.146,0.119) :
 					                               (0.739,0.463,0.347)))
 			} while(T[rows(T)-1,3]>T[rows(T)-1,_aa_cvcol(level)] &
-			        /* H0: unit root,    tau > t_cv                          */ 
+			        /* H0: unit root,    tau > t_cv                          */
 			        T[rows(T),  3]>T[rows(T),  _aa_cvcol(level)]  &
 			        /* H0: stationarity, LM  < LM_cv                         */
 			        d < 2
@@ -760,9 +761,9 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		} else if (f_i) d = strtoreal(tokens(val[1]))[2]
 		/* lags, statistics and critical values of unit root tests, T         */
 		/* (the flags of the rows of T put before are kept)                  */
-		for (i = r0 + 1; i <= rows(T); i++)                                     
+		for (i = r0 + 1; i <= rows(T); i++)
 			T[i,1] = T[i,3] > T[i,_aa_cvcol(level)]
-		// update T and the effective seasonal flag in the associative array    
+		// update T and the effective seasonal flag in the associative array
 		super.put("T", T)
 		super.put("f_se", f_s != 0)
 		/* the user's starting orders; with noseasonal, sarima() is ignored */
@@ -772,24 +773,24 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 		/* (noconstant: no constant; else with arima() and sarima(): a     */
 		/* constant; otherwise d + D < 2)                                  */
 		c   = (_aa_hasnocons(exists("o_arima") ? get("o_arima") : "") ? 0
-				: (length((tokens(uv[1]), tokens(uv[2]))) == 7 ? 1          
-				: (d + D < 2 ? 1 : 0))                                      
+				: (length((tokens(uv[1]), tokens(uv[2]))) == 7 ? 1
+				: (d + D < 2 ? 1 : 0))
 		)
-		// stepwise traversing of the MS                                        
-		tmp = (f_s ? (MS,J(rows(MS),1,d),J(rows(MS),1,D),J(rows(MS),1,s)        
-			         )[,(1,5,2,3,6,4,7)]                                        
-			       : (MS[,1..2],J(rows(MS),1,d))[,(1,3,2)],                     
-			         J(rows(MS),4,0)                                            
+		// stepwise traversing of the MS
+		tmp = (f_s ? (MS,J(rows(MS),1,d),J(rows(MS),1,D),J(rows(MS),1,s)
+			         )[,(1,5,2,3,6,4,7)]
+			       : (MS[,1..2],J(rows(MS),1,d))[,(1,3,2)],
+			         J(rows(MS),4,0)
 		)
 		MS  = (! length(tokens(invtokens(uv)))       /* default model space   */
-			? tmp                                                               
+			? tmp
 			: (length(tokens(invtokens(uv))) <= 4    /* user-defined model(s) */
-				? (! length(tokens(uv[1]))                                      
-					? tmp[,1..3], (J(rows(tmp),1,1)#strtoreal(tokens(uv[2])))   
-					: (J(rows(tmp),1,1)#strtoreal(tokens(uv[1]))),tmp[,4..7]    
-				  )                                                             
-				: strtoreal((tokens(uv[1]),tokens(uv[2])))                      
-			  )                                                                 
+				? (! length(tokens(uv[1]))
+					? tmp[,1..3], (J(rows(tmp),1,1)#strtoreal(tokens(uv[2])))
+					: (J(rows(tmp),1,1)#strtoreal(tokens(uv[1]))),tmp[,4..7]
+				  )
+				: strtoreal((tokens(uv[1]),tokens(uv[2])))
+			  )
 		)
 		/* with noseasonal, the seasonal orders of sarima() are ignored, so  */
 		/* that the start cannot differ from the same nonseasonal model     */
@@ -807,27 +808,27 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 			else if (! anyof(rowsum(tmp :== MS[i,]), 7)) tmp = tmp \ MS[i,]
 		}
 		MS = tmp
-		// bulk estimation of the MS                                            
+		// bulk estimation of the MS
 		if (! f_sw) {
 			/* The period may have come from sarima() rather than tsset. */
 			s = MS[1,7]
-			MS  = (                                                             
-				(! length(tokens(invtokens(uv)))                                
-					? J(0,7,.)                                                  
-					: MS                                                        
+			MS  = (
+				(! length(tokens(invtokens(uv)))
+					? J(0,7,.)
+					: MS
 				)\                                   /* user-defined model(s) */
-				(f_s ? ((tmp=(((0::L[1])#J(L[2]+1,1,1),                         
-					     J(L[1]+1,1,1)#(0::L[2]))#J(L[3]+1,1,1),                
-					     J((L[1]+1)*(L[2]+1),1,1)#(0::L[3]))#J(L[4]+1,1,1),     
-					     J((L[1]+1)*(L[2]+1)*(L[3]+1),1,1)#(0::L[4])),          
-					    J(rows(tmp),1,d),J(rows(tmp),1,D),J(rows(tmp),1,s)      
-					   )[,(1,5,2,3,6,4,7)]                                      
-					 : ((tmp=(0::L[1])#J(L[2]+1,1,1),J(L[1]+1,1,1)#(0::L[2])),  
-					    J(rows(tmp),1,d))[,(1,3,2)],J(rows(tmp),4,0)            
-				)                                                               
+				(f_s ? ((tmp=(((0::L[1])#J(L[2]+1,1,1),
+					     J(L[1]+1,1,1)#(0::L[2]))#J(L[3]+1,1,1),
+					     J((L[1]+1)*(L[2]+1),1,1)#(0::L[3]))#J(L[4]+1,1,1),
+					     J((L[1]+1)*(L[2]+1)*(L[3]+1),1,1)#(0::L[4])),
+					    J(rows(tmp),1,d),J(rows(tmp),1,D),J(rows(tmp),1,s)
+					   )[,(1,5,2,3,6,4,7)]
+					 : ((tmp=(0::L[1])#J(L[2]+1,1,1),J(L[1]+1,1,1)#(0::L[2])),
+					    J(rows(tmp),1,d))[,(1,3,2)],J(rows(tmp),4,0)
+				)
 			)
-			/* distinct models in order (the explicit start may repeat a model  */
-			/* of the grid), then at most maxmodels() of them                  */
+			/* distinct models in order (the explicit start may repeat a    */
+			/* model of the grid), then at most maxmodels() of them           */
 			tmp = J(0, 7, .)
 			for (i = 1; i <= rows(MS); i++) {
 				if (! rows(tmp)) tmp = MS[i,]
@@ -836,7 +837,7 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 			MS = tmp[|1,.\min((L[7], rows(tmp))),.|]
 		}
 		MS  = MS,J(rows(MS),1,c),J(rows(MS),5,.)
-		// update MS in the associative array                                   
+		// update MS in the associative array
 		super.put("MS", MS)
 	}
 }
@@ -844,25 +845,25 @@ void _aa_report_rc(struct _aa_errors scalar errors)
 `RM' ARIMAAuto::get_cv_seas(`RS' s, `SS' o)                        /* virtual */
 {
 	/*
-		--                                                                      
-		cv = `RM' get_cv_seas(s, o)                                             
-		                      -  -                                              
-		HEGY critical values at 1%, 5% and 10% significance levels, as hegy     
-		computed them for the test just run, from the response surface of      
-		del Barrio Castro, Bodnar and Sansó (2015): hegy leaves them in the     
-		matrix cv (1 x 15), whose copy hcv is read here (the user's matrix cv   
-		is already restored); s and o (the period and the options of hegy) are  
-		not needed, but a child class may use them                              
-		                                                                        
+		--
+		cv = `RM' get_cv_seas(s, o)
+		                      -  -
+		HEGY critical values at 1%, 5% and 10% significance levels, as hegy
+		computed them for the test just run, from the response surface of
+		del Barrio Castro, Bodnar and Sansó (2015): hegy leaves them in the
+		matrix cv (1 x 15), whose copy hcv is read here (the user's matrix cv
+		is already restored); s and o (the period and the options of hegy) are
+		not needed, but a child class may use them
+
 		returns: (t_0\t_S/2\F_K\F_SEAS\F_ALL x 0.01,0.05,0.10)           (5 x 3)
-		         or J(0, 3, .) if hegy left no critical values                  
+		         or J(0, 3, .) if hegy left no critical values
 	*/
 	if (rows(hcv) != 1 | cols(hcv) != 15) return(J(0, 3, .))
 	return(colshape(hcv, 3))
 }
 
 /* ========================================================================== */
-/*  R mode: the auto.arima() algorithm of the R package forecast (9.0)        */
+/*  R mode: the auto.arima() algorithm of the R package forecast (9.1.0)      */
 /*  nsdiffs(test = "seas") with an STL port, ndiffs(test = "kpss"), CSS and   */
 /*  ML fits, the stepwise search of Hyndman and Khandakar (2008)              */
 /* ========================================================================== */
@@ -1035,7 +1036,8 @@ real colvector _aa_stless(real colvector y, `RS' n, `RS' len, `RS' ideg,
 	if (newnj != 1) {
 		for (i = 1; i <= n - newnj; i = i + newnj) {
 			delta = (ys[i+newnj] - ys[i]) / newnj
-			for (j = i + 1; j <= i + newnj - 1; j++) ys[j] = ys[i] + delta * (j - i)
+			for (j = i + 1; j <= i + newnj - 1; j++)
+				ys[j] = ys[i] + delta * (j - i)
 		}
 		k = trunc((n - 1) / newnj) * newnj + 1
 		if (k != n) {
@@ -1883,7 +1885,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 				if (count < n) {
 					f = _aa_obj(o, b)
 					funcount++
-					accpoint = (f < . & f <= Fmin + gradproj * steplength * 1e-4)
+					accpoint = (f < . &
+					            f <= Fmin + gradproj * steplength * 1e-4)
 					if (! accpoint) steplength = steplength * 0.2
 				}
 			} while (! (count == n | accpoint))
@@ -1898,7 +1901,9 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 				if (err) return(b)
 				gradcount++
 				iter++
-				if (o.dbg == 1) printf("iter%4.0f value %18.15f step %g g1 %20.12e\n", iter, f, steplength, g[1])
+				if (o.dbg == 1)
+					printf("iter%4.0f value %18.15f step %g g1 %20.12e\n",
+					       iter, f, steplength, g[1])
 				t  = steplength * t
 				c  = g - c
 				D1 = t * c'
@@ -2130,7 +2135,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	/* unscaled parameters x, with the (undifferenced) regressors Xd         */
 	struct _aa_o scalar o
 	o.w     = _aa_diff(_aa_diff(y, m, D), 1, d)
-	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) : J(rows(o.w), 0, .))
+	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) :
+	                      J(rows(o.w), 0, .))
 	o.y0    = y
 	o.X0    = Xd
 	o.d     = d
@@ -2152,7 +2158,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	/* test entry point: vmmin from x0 (unscaled) with parscale ps            */
 	struct _aa_o scalar o
 	o.w     = _aa_diff(_aa_diff(y, m, D), 1, d)
-	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) : J(rows(o.w), 0, .))
+	o.Z     = (cols(Xd) ? _aa_diff(_aa_diff(Xd, m, D), 1, d) :
+	                      J(rows(o.w), 0, .))
 	o.y0    = y
 	o.X0    = Xd
 	o.d     = d
@@ -2199,7 +2206,8 @@ void _aa_transpars(`RM' b, `RM' arma, `RS' trans, `RM' phi, `RM' theta)
 	r  = rows(Q0)
 	Delta = 1
 	for (i = 1; i <= s.d; i++) Delta = polymult(Delta, (1, -1))
-	for (i = 1; i <= s.D; i++) Delta = polymult(Delta, (1, J(1, s.m - 1, 0), -1))
+	for (i = 1; i <= s.D; i++)
+		Delta = polymult(Delta, (1, J(1, s.m - 1, 0), -1))
 	Delta = (cols(Delta) > 1 ? -Delta[|2\cols(Delta)|] : J(1, 0, .))
 	nd = cols(Delta)
 	rd = r + nd
@@ -2369,9 +2377,9 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 	string colvector tn
 	`SS' lab
 	real colvector xx, dx, x
-	`RS' bc, n, m, D, d, st, dodiff, maxp, maxq, maxP, maxQ, sp, sq, sP, sQ, p, q,
-	     P, Q, c, k, startk, i, j, nmodels, rc, K, bi, fsig, fok, fconv, fll,
-	     fs2, nocons
+	`RS' bc, n, m, D, d, st, dodiff, maxp, maxq, maxP, maxQ, sp, sq, sP, sQ, p,
+	     q, P, Q, c, k, startk, i, j, nmodels, rc, K, bi, fsig, fok, fconv,
+	     fll, fs2, nocons
 	`RM' fcoef, fv, fr
 	s.y     = st_data(., ydata, touse)
 	s.X     = indv != "" ? st_data(., xdata, touse) : J(rows(s.y), 0, .)
@@ -2608,13 +2616,14 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 				R = R \ (0, 0, 0, 0, 0, f[1])
 				if (f[1] < bi) {
 					bi = f[1]
-					p = q = P = Q = 0          /* as R: c unchanged */
-					bc = 0
+					p = q = P = Q = 0          /* as R since 9.1.0  */
+					c = bc = 0
 				}
 			}
 			k  = rows(R)
 			cursor = (0,0,0,0,-1)
-			while (bi >= . & s.errors.rejected == 1 & s.o_arima != "" & k < nmodels) {
+			while (bi >= . & s.errors.rejected == 1 & s.o_arima != "" &
+			       k < nmodels) {
 				b = _aa_nextseed(cursor, (maxp,maxq,maxP,maxQ,c), R[,1..5])
 				if (! rows(b)) break
 				f = _aa_fit(s, b[1], b[2], b[3], b[4], b[5], ap)
@@ -2626,7 +2635,7 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 					p = b[1]; q = b[2]; P = b[3]; Q = b[4]; c = bc = b[5]
 				}
 			}
-			/* neighbors in the order of auto.arima(): P, Q, p, q, constant      */
+			/* neighbors in the order of auto.arima(): P, Q, p, q, constant   */
 			mv = ( 0, 0,-1, 0\ 0, 0, 0,-1\ 0, 0, 1, 0\ 0, 0, 0, 1\
 			       0, 0,-1,-1\ 0, 0,-1, 1\ 0, 0, 1,-1\ 0, 0, 1, 1\
 			      -1, 0, 0, 0\ 0,-1, 0, 0\ 1, 0, 0, 0\ 0, 1, 0, 0\
@@ -2659,12 +2668,13 @@ void _arimaauto_r(`SS' depv, `SS' indv, `SS' ydata, `SS' xdata, `SS' touse,
 					}
 				}
 			}
-			if (k > nmodels) printf("{txt}note: the stepwise search was stopped " +
-			                        "at the model limit of %g\n", nmodels)
+			if (k > nmodels) printf("{txt}note: the stepwise search was " +
+			                        "stopped at the model limit of %g\n",
+			                        nmodels)
 			best = (p, q, P, Q, bc)
 			if (ap) {
-				if (s.trace) printf("\n Now re-fitting the best model(s) without" +
-				                    " approximations...\n\n")
+				if (s.trace) printf("\n Now re-fitting the best model(s) " +
+				                    "without approximations...\n\n")
 				ord = order((R[,6], (1::rows(R))), (1, 2))
 				bi  = .
 				for (i = 1; i <= rows(ord); i++) {

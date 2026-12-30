@@ -1,4 +1,4 @@
-*! version 1.2.0  09dec2026  I I Bolotov
+*! version 1.3.0  30dec2026  I I Bolotov
 program define arimaauto, rclass byable(recall) sortpreserve
 	version 16.0
 	/*
@@ -7,10 +7,10 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		estimation. The user can choose between LLF, AIC, SIC and AICc and pass
 		arguments to arima (estimation), hegy, dfgls, and kpss (unit root tests)
 		commands. The output is consistent with (SSC) arimasel. Option r
-		replicates auto.arima() of the R package forecast instead.
+		replicates auto.arima() of the R package forecast 9.1.0 instead.
 
 		Author: Ilya Bolotov, MBA, Ph.D.
-		Date: 9 December 2026
+		Date: 30 December 2026
 	*/
 	tempname limits tests msp vmaxLLF vminAIC vminSIC vminAICc AA bm JJ fc
 	// replay last result
@@ -47,7 +47,7 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		cap confirm mat r(forecasts)
 		if ! _rc mat `fc' = r(forecasts)
 		syntax [, noMODels]
-		_arimaauto_display `tests' `msp' `vmaxLLF' `vminAIC' `vminSIC'   ///
+		_arimaauto_display `tests' `msp' `vmaxLLF' `vminAIC' `vminSIC'      ///
 		                   `vminAICc' "`icarima'" "`models'" "`rbest'"		///
 		                   `"`best'"' `fc' "`flevel'"
 		/* return output                                                      */
@@ -129,14 +129,14 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		      st_local("kpss") + st_local("mode") != "" |					///
 		      st_local("maxlag") != ".") ? "x" : "")
 		_arimaauto_r `varlist' if `touse' `iw', tests(`tests')				///
-			models(`msp') limits(`limits') arima(`arima')				///
+			models(`msp') limits(`limits') arima(`arima')					///
 			sarima(`sarima') max(`max') mmax(`mmax') ic(`macval(ic)')		///
 			`stationary' `seasonal' `stepwise' maxmodels(`maxmodels')		///
 			invroot(`invroot') period(`period')								///
 			approximation(`macval(approximation)') maxorder(`maxorder')		///
 			iterate(`iterate') trace(`trace')								///
 			arimaopts(`macval(options)') `stataml'							///
-			forecast(`forecast')												///
+			forecast(`forecast')											///
 			ignored(`ignored')
 		loc best    `"`s(best)'"'
 		loc icarima `"`s(ic)'"'
@@ -154,7 +154,8 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		// check for third-party packages from SSC
 		cap which hegy
 		if _rc {
-			di as err "hegy not found; click to install {net sj 16-3 st0453:hegy}"
+			di as err "hegy not found; click to install "					///
+					  "{net sj 16-3 st0453:hegy}"
 			exit 499
 		}
 		cap which kpss
@@ -172,7 +173,8 @@ program define arimaauto, rclass byable(recall) sortpreserve
 		}
 		if "`stataml'" != "" | `maxorder' != -1 {
 			di as err "option "												///
-			  cond("`stataml'" != "", "stataml", "maxorder()") " requires option r"
+			  cond("`stataml'" != "", "stataml", "maxorder()")				///
+			  " requires option r"
 			exit 198
 		}
 		if `invroot' == -1 loc invroot = 1/1.001
@@ -212,8 +214,8 @@ program define arimaauto, rclass byable(recall) sortpreserve
 			mata: `AA'.put("f_i",    `"`stationary'"' == "" ? 1 : 0            )
 			mata: `AA'.put("f_sw",   `"`stepwise'"'   == "" ? 1 : 0            )
 			mata: `AA'.put("f_t",    `trace'                                   )
-			mata: `AA'.put("L",      ("`max'","`mmax'","`invroot'","`maxlag'",  ///
-			                         "`maxmodels'","`iterate'")                )
+			mata: `AA'.put("L",      ("`max'","`mmax'","`invroot'",         ///
+			                         "`maxlag'","`maxmodels'","`iterate'")     )
 			mata: `AA'.put("MS",     ("`arima'","`sarima'")                    )
 			// run ARIMAAuto
 			mata: `AA'.start()
@@ -247,26 +249,26 @@ program define arimaauto, rclass byable(recall) sortpreserve
 				                       ("1%","5%","10%"):+" crit")')        ///
 			);;
 			/* get models                                                     */
-			mata: st_matrix("`msp'",                                     ///
+			mata: st_matrix("`msp'",                                        ///
 			                `AA'.get("MS")[,(1,3,4,6,8,10..13)]                )
 			/* seasonal period of the model space (1: non-seasonal models)    */
 			mata: st_local("rm", strofreal(max((1, `AA'.get("MS")[1,7]))))
 			mata: if (length(`AA'.get("MS"))) st_matrixrowstripe(           ///
-				"`msp'", (J(rows(`AA'.get("MS")),1,""),                  ///
-				           ("Model" :+ strofreal(1::rows(`AA'.get("MS")))))   ///
+				"`msp'", (J(rows(`AA'.get("MS")),1,""),                     ///
+				           ("Model" :+ strofreal(1::rows(`AA'.get("MS"))))) ///
 			);;
 			mata: if (length(`AA'.get("MS"))) st_matrixcolstripe(           ///
-				"`msp'", (J(9,1,""),("AR","MA","MAR","MMA","const",      ///
+				"`msp'", (J(9,1,""),("AR","MA","MAR","MMA","const",         ///
 				                        "LLF","AIC","SIC","AICc")')         ///
 			);;
 			/* get the best [S]ARIMA[X] model based on LLF, AIC, SIC, AICc    */
-			mata: `bm' = `AA'.get("MS")[selectindex(`AA'.get("MS")[,(`JJ'=(    ///
+			mata: `bm' = `AA'.get("MS")[selectindex(`AA'.get("MS")[,(`JJ'=( ///
 			       `AA'.get("ic") :== ("llf","aic","sic","aicc")) *         ///
-			       (10::13))] :== (*((`JJ'==10)? &max() : &min()))(            ///
-			       `AA'.get("MS")[,`JJ']))[1],];                               ///
+			       (10::13))] :== (*((`JJ'==10)? &max() : &min()))(         ///
+			       `AA'.get("MS")[,`JJ']))[1],];                            ///
 			  st_local("best", "ARIMA"                                    + ///
 			         "(" + invtokens(strofreal(`bm'[1..3]),",") + ")"     + ///
-			  (`AA'.get("f_se") ? "(" + invtokens(strofreal(`bm'[4..7]),  ///
+			  (`AA'.get("f_se") ? "(" + invtokens(strofreal(`bm'[4..7]),    ///
 			         ",") + ")" : "") + (`bm'[8]  ? " with constant"      : ///
 			         " without constant"))
 		}
@@ -298,9 +300,9 @@ program define arimaauto, rclass byable(recall) sortpreserve
 			"`: word 1 of `varlist''" "`rfvar'"
 	}
 	// print output
-	_arimaauto_display `tests' `msp' `vmaxLLF' `vminAIC' `vminSIC'       ///
-	                   `vminAICc' "`icarima'" "`models'" "`rbest'" `"`best'"' ///
-	                   `fc' "`=cond(`forecast', "`flevel'", "")'"
+	_arimaauto_display `tests' `msp' `vmaxLLF' `vminAIC' `vminSIC'          ///
+	                   `vminAICc' "`icarima'" "`models'" "`rbest'"          ///
+	                   `"`best'"' `fc' "`=cond(`forecast', "`flevel'", "")'"
 	// return output
 	cap ret        loc best     `"`best'"'
 	cap ret        loc ictests  `"`ictests'"'
@@ -330,7 +332,7 @@ end
 
 program define _arimaauto_display
 	version 16.0
-	args tests models vmaxLLF vminAIC vminSIC vminAICc icarima nomodels	///
+	args tests models vmaxLLF vminAIC vminSIC vminAICc icarima nomodels		///
 	     bestmodel best fc flevel
 	cap confirm mat `tests'
 	if ! _rc {
@@ -445,7 +447,7 @@ program define _arimaauto_r, sclass
 		di as txt "note: hegy(), dfgls(), kpss(), mode() and maxlag() are " ///
 		          "ignored with option r"
 	}
-	mata: st_local("ic", strlower(st_local("ic")));					///
+	mata: st_local("ic", strlower(st_local("ic")));							///
 	      st_local("ic", st_local("ic") == "" ? "aicc" : st_local("ic"));	///
 	      st_local("okic", strofreal(anyof(("aicc", "aic", "bic", "sic"),	///
 	      st_local("ic"))))
@@ -479,7 +481,7 @@ program define _arimaauto_r, sclass
 	if `N' == 0 error 2000
 	qui su `tv' if `touse', meanonly
 	if round((r(max) - r(min)) / `dl') + 1 != `N' {
-		di as err "option r requires a contiguous series without gaps or " ///
+		di as err "option r requires a contiguous series without gaps or "  ///
 		          "missing values"
 		exit 459
 	}
@@ -657,7 +659,8 @@ void _arimaauto_fc(string scalar fv, string scalar tv, real scalar tmax,
 				if (dp[j] == 0) continue
 				if (i - j + 1 >= 1) c = c - dp[j] * xh[i - j + 1]
 				else {
-					k = selectindex(abs(t :- (tmax + (i - j + 1) * dl)) :< dl / 2)
+					k = selectindex(abs(t :- (tmax + (i - j + 1) * dl)) :<
+					                dl / 2)
 					c = c - dp[j] * (length(k) ? x[k[1]] : .)
 				}
 			}
@@ -674,14 +677,16 @@ void _arimaauto_fc(string scalar fv, string scalar tv, real scalar tmax,
 	psi = J(1, h, 0)
 	for (j = 0; j < h; j++) {
 		c = (j < cols(ma) ? ma[j + 1] : 0)
-		for (i = 1; i <= min((j, cols(ar) - 1)); i++) c = c - ar[i + 1] * psi[j - i + 1]
+		for (i = 1; i <= min((j, cols(ar) - 1)); i++)
+			c = c - ar[i + 1] * psi[j - i + 1]
 		psi[j + 1] = c
 	}
 	z   = invnormal(0.5 + level / 200)
 	FC  = sig * sqrt(runningsum(psi :^ 2))
 	if (rfvar != "") {
 		psi = strtoreal(tokens(rfvar))
-		if (cols(psi) >= h & ! hasmissing(psi[|1\h|])) FC = sig * sqrt(psi[|1\h|])
+		if (cols(psi) >= h & ! hasmissing(psi[|1\h|]))
+			FC = sig * sqrt(psi[|1\h|])
 	}
 	st_matrix(fname, ((1..h)', (tmax :+ (1..h) * dl)', v', (v - z * FC)',
 	                  (v + z * FC)'))
@@ -690,3 +695,4 @@ void _arimaauto_fc(string scalar fv, string scalar tv, real scalar tmax,
 }
 
 end
+* an extra line to even the total number
